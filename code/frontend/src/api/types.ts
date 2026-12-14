@@ -127,6 +127,74 @@ export interface VoiceReadyWsMessage {
   type: 'voice_ready'
 }
 
+export type FollowMode = 'off' | 'teacher' | 'any_face'
+export type TrackState = 'idle' | 'searching' | 'locked' | 'lost'
+
+export interface Target {
+  u: number
+  v: number
+  frame_ts: number
+  track_id: number
+  name: string | null
+}
+
+export interface FaceView {
+  track_id: number
+  box: [number, number, number, number]
+  label: string | null
+  similarity: number | null
+  is_target: boolean
+}
+
+export interface VisionStatus {
+  mode: FollowMode
+  state: TrackState
+  target: Target | null
+  target_name: string | null
+  similarity: number | null
+  faces: FaceView[]
+  frame_size: [number, number] | null
+  fps: number
+  enrolling: string | null
+  message: string | null
+  ts: number
+}
+
+export interface TeacherInfo {
+  name: string
+  samples: number
+  updated: string
+}
+
+export interface VisionModeRequest {
+  mode: FollowMode
+}
+
+export interface VisionEnrollRequest {
+  name: string
+  seconds?: number
+}
+
+export interface VisionEnrollResponse {
+  enrolling: string
+}
+
+export interface VisionStatusWsMessage {
+  type: 'vision_status'
+  status: VisionStatus
+}
+
+export interface VisionEnrolledWsMessage {
+  type: 'vision_enrolled'
+  name: string
+  samples: number
+}
+
+export interface VisionErrorWsMessage {
+  type: 'vision_error'
+  message: string
+}
+
 export type StateWsMessage =
   | RobotStateWsMessage
   | VoiceStateWsMessage
@@ -134,6 +202,9 @@ export type StateWsMessage =
   | TurnMetricsWsMessage
   | VoiceErrorWsMessage
   | VoiceReadyWsMessage
+  | VisionStatusWsMessage
+  | VisionEnrolledWsMessage
+  | VisionErrorWsMessage
 
 export const POSE_LIMITS = {
   body_yaw_deg: { min: -90, max: 90 },

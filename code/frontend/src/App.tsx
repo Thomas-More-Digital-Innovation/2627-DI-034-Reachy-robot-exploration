@@ -10,6 +10,7 @@ import type { LookRequest, NudgeRequest } from './api/types'
 import { useRobotState } from './api/useRobotState'
 import { RobotPanel } from './components/RobotPanel'
 import { VideoFeed } from './components/VideoFeed'
+import { VisionPanel } from './components/VisionPanel'
 import { VoicePanel } from './components/VoicePanel'
 import './App.css'
 
@@ -115,15 +116,21 @@ export function App() {
           <VideoFeed />
           <VoicePanel subscribe={subscribe} />
         </div>
-        <RobotPanel
-          state={state}
-          lifecyclePending={lifecyclePending}
-          onWake={handleWake}
-          onSleep={handleSleep}
-          onStop={handleStop}
-          onLook={handleLook}
-          onNudge={handleNudge}
-        />
+        <div className="right-column">
+          <VisionPanel
+            subscribe={subscribe}
+            robotAwake={state ? state.awake : undefined}
+          />
+          <RobotPanel
+            state={state}
+            lifecyclePending={lifecyclePending}
+            onWake={handleWake}
+            onSleep={handleSleep}
+            onStop={handleStop}
+            onLook={handleLook}
+            onNudge={handleNudge}
+          />
+        </div>
       </main>
     </div>
   )
