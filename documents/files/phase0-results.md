@@ -42,7 +42,12 @@ Date: 2026-12-14. Branch `phase0-spike`. Laptop on the robot's hotspot (`reachy-
    - **Dead zone:** returning to yaw 0 stops at **+4.0°** coming from +8 and **+0.7°** coming from −8, and stays there after 3 s. That is about 3–4° of hysteresis.
    - **Small smooth motion:** a 5° / 0.2 Hz sine reached only 2.0° (reported) or 3.1° (camera), with a lag of **440 ms (reported)** and **675 ms (camera)**. Small, slow following moves are currently poor.
    - Not known whether this existed before the three accidental head drops earlier that day.
-4. **Open issues:**
+4. **Body rotation (slow, 5–8 s moves):**
+   - The body is **accurate within 0.3°** at 0, ±15 and ±20°, and the head turns along with it.
+   - The head keeps a constant offset of about **−1.5 to −2°** relative to the body.
+   - A +5° head correction on top of the body reached about **+3.1°** (dead zone again).
+   - Design consequence: let the **body do the aiming** and use the head only for small corrections (plus about 2° offset compensation).
+5. **Open issues:**
    - One Stewart joint has a constant error of about 10–11° between target and present, even at rest. Find out which joint and whether it is calibration or mechanical.
    - Returning to yaw 0° read 5° (and 2.6° after rising to neutral). Check whether this is settling time or a dead zone.
    - Measure the video and control latency again with the app stopped.
