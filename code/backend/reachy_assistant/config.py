@@ -31,6 +31,7 @@ class RobotConfig(BaseModel):
     limits: Limits
     speed: Speed
     control_hz: int
+    smoothing_s: float = 0.08
 
 
 class Endpoint(BaseModel):

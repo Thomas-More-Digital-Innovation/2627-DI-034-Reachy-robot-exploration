@@ -51,6 +51,17 @@ SLEEP_PREP_SECONDS = 3.0
 SLEEP_WAIT_TIMEOUT = 8.0
 
 
+def _lowpass(
+    prev: tuple[float, float, float], raw: tuple[float, float, float], a: float
+) -> tuple[float, float, float]:
+    """One low-pass step per axis; snaps when within 0.01 deg so motion really ends."""
+
+    def one(v: float, r: float) -> float:
+        return r if abs(r - v) < 0.01 else v + a * (r - v)
+
+    return one(prev[0], raw[0]), one(prev[1], raw[1]), one(prev[2], raw[2])
+
+
 class ReachyRobotController:
     """RobotController for a real Reachy Mini Wireless reached over the network."""
 
@@ -301,6 +312,8 @@ class ReachyRobotController:
         last = time.perf_counter()
         next_tick = last
         last_sent: Pose | None = None
+        smooth: tuple[float, float, float] | None = None  # low-passed (body, head_yaw, pitch)
+        tau = max(0.0, self.cfg.smoothing_s)
         read_every = max(1, self.cfg.control_hz // 10)
         i = 0
         # timing stats, logged every 10 s while streaming
@@ -314,7 +327,15 @@ class ReachyRobotController:
                     streaming = self._state.awake and not self._state.busy and not self._state.conflict
                 if streaming and self._mini is not None:
                     with self._limiter_lock:
-                        pose = self._limiter.step(dt)
+                        lim = self._limiter.step(dt)
+                    raw = (lim.body_yaw_deg, lim.head_yaw_deg, lim.head_pitch_deg)
+                    # First-order low-pass on the (monotone) limiter trajectory: smooths the
+                    # trapezoid's instant acceleration changes without ever overshooting.
+                    if smooth is None or tau == 0.0:
+                        smooth = raw
+                    else:
+                        smooth = _lowpass(smooth, raw, 1.0 - math.exp(-dt / tau))
+                    pose = Pose(body_yaw_deg=smooth[0], head_yaw_deg=smooth[1], head_pitch_deg=smooth[2])
                     if last_sent is None or pose != last_sent:
                         head, body = self._sdk_target(pose)
                         t_send = time.perf_counter()
@@ -335,6 +356,7 @@ class ReachyRobotController:
                         stats_t0, n_ticks, worst_dt, worst_send, late = now, 0, 0.0, 0.0, 0
                 else:
                     last_sent = None
+                    smooth = None
                 if i % read_every == 0 and self._mini is not None:
                     present = self._read_present()
                     with self._lock:

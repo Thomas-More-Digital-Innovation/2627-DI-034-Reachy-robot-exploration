@@ -2,11 +2,13 @@ host: 10.42.0.1
 stop_conflicting_apps: true
 limits:
   body_yaw_deg: [-90, 90]
-  head_yaw_deg: [-12, 12]
-  head_pitch_deg: [-15, 15]
+  head_yaw_deg: [-45, 45]      # relative to body; hardware allows up to 65
+  head_pitch_deg: [-30, 30]     # hardware allows +-40
 speed:
   body_deg_s: 90
-  body_deg_s2: 360
+  body_deg_s2: 240
   head_deg_s: 60
   head_deg_s2: 240
 control_hz: 50
+# low-pass on the limiter output: smooths acceleration changes (less shake), adds ~this much lag
+smoothing_s: 0.08

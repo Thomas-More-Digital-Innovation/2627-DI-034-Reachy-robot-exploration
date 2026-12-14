@@ -33,7 +33,7 @@ def _encode_jpeg(frame: np.ndarray) -> bytes:
     return encoded.tobytes()
 
 
-def build_router(controller: RobotController) -> APIRouter:
+def build_router(controller: RobotController, limits: dict[str, Any] | None = None) -> APIRouter:
     """Create the API router bound to a RobotController."""
     router = APIRouter()
 
@@ -44,6 +44,11 @@ def build_router(controller: RobotController) -> APIRouter:
             "robot": {"connected": controller.state().connected},
             "version": __version__,
         }
+
+    @router.get("/api/robot/limits")
+    def robot_limits() -> dict[str, Any]:
+        """Allowed ranges in degrees, e.g. {"head_yaw_deg": [-45, 45]}; the GUI sizes its sliders."""
+        return limits or {}
 
     @router.get("/api/robot/state", response_model=RobotState)
     def robot_state() -> RobotState:

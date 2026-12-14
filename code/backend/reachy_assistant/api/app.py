@@ -43,7 +43,7 @@ def create_app(controller: RobotController, settings: Settings) -> FastAPI:
         allow_headers=["*"],
     )
 
-    app.include_router(build_router(controller))
+    app.include_router(build_router(controller, settings.robot.limits.model_dump()))
 
     frontend_dist = REPO_ROOT / "code" / "frontend" / "dist"
     if frontend_dist.is_dir():
