@@ -11,6 +11,7 @@ import sys
 import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
@@ -139,6 +140,8 @@ def _build_voice_pipeline(
                 tagger = SemanticTagger(settings.endpoints["tagger"], timeout_s=tts_cfg.tagger_timeout_s)
                 threading.Thread(target=tagger.warmup, name="tagger-warmup", daemon=True).start()
             tts = BilingualTTS(tts, tts_en, glossary, tagger)
+            if tts_cfg.engine == "xtts":
+                tts = _maybe_cloned_tts(settings, glossary, tagger) or tts
     except Exception as exc:
         logger.error("Could not load voice engines (%s); running without voice routes.", exc)
         return None
@@ -151,6 +154,34 @@ def _build_voice_pipeline(
         voice_cfg=settings.voice,
         hub=hub,
     )
+
+
+def _maybe_cloned_tts(settings: Settings, glossary: Any, tagger: Any) -> Any:
+    """The teacher's cloned voice, or None (-> Piper) if XTTS or the recording is missing."""
+    tts_cfg = settings.voice.tts
+    ref = (settings.config_dir / tts_cfg.reference).resolve()
+    if not ref.exists():
+        logger.warning("voice clone: no recording at %s yet; using Piper (record one in the GUI)", ref)
+        return None
+    try:
+        import TTS  # noqa: F401  (coqui-tts, the `xtts` extra)
+    except ImportError:
+        logger.warning("voice clone: coqui-tts not installed (uv sync --extra xtts); using Piper")
+        return None
+    from reachy_assistant.voice.clone import XTTSClone
+    from reachy_assistant.voice.clone_bilingual import ClonedBilingualTTS, Pronunciations
+
+    cloned = ClonedBilingualTTS(
+        XTTSClone(ref),
+        glossary,
+        Pronunciations(settings.config_dir / tts_cfg.pronunciations),
+        tagger,
+        suggester=settings.endpoints.get("tagger"),
+    )
+    # load the model now (~10 s) so the first answer isn't slow
+    threading.Thread(target=cloned.warmup, name="xtts-warmup", daemon=True).start()
+    logger.info("voice clone: XTTS-v2 with reference %s", ref)
+    return cloned
 
 
 def main() -> None:

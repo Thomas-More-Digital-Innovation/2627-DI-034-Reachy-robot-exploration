@@ -76,9 +76,14 @@ def build_router(
         """Raw audio body (any format ffmpeg reads, e.g. audio/webm from MediaRecorder)."""
         data = await request.body()
         try:
-            return await run_in_threadpool(reference.save_reference, data)
+            info = await run_in_threadpool(reference.save_reference, data)
         except reference.ReferenceError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
+        # a running cloned voice picks up the new recording right away
+        setter = getattr(getattr(pipeline, "_tts", None), "set_reference", None)
+        if callable(setter):
+            await run_in_threadpool(setter, reference.USER_REFERENCE)
+        return info
 
     @router.get("/api/voice/reference.wav")
     def voice_reference_audio() -> Response:

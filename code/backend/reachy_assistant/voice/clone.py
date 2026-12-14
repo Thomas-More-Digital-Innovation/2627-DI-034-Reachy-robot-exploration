@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import threading
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -30,7 +31,7 @@ class CloneTTS(Protocol):
 
     sample_rate: int
 
-    def synthesize_lang(self, text: str, lang: Lang) -> np.ndarray:
+    def synthesize_lang(self, text: str, lang: Lang, temperature: float = 0.65) -> np.ndarray:
         """Blocking. Synthesize text in `lang`, returning float32 mono PCM in [-1, 1]."""
         ...
 
@@ -144,6 +145,7 @@ class XTTSClone:
         self._model: Any = None
         self._gpt_cond_latent: Any = None
         self._speaker_embedding: Any = None
+        self._lock = threading.RLock()  # XTTS is not thread-safe (say + turn may overlap)
 
     def load(self) -> None:
         """Load XTTS-v2 weights and precompute reference speaker conditioning latents once."""
@@ -186,7 +188,16 @@ class XTTSClone:
         self.load()
         _ = self.synthesize_lang("Hallo.", "nl")
 
-    def synthesize_lang(self, text: str, lang: Lang) -> np.ndarray:
+    def set_reference(self, reference_wav: Path) -> None:
+        """Switch to a new voice recording (recomputes the speaker latents; model stays loaded)."""
+        with self._lock:
+            self.reference_wav = Path(reference_wav)
+            if self._model is not None:
+                gpt, spk = self._model.get_conditioning_latents(audio_path=str(self.reference_wav))
+                self._gpt_cond_latent, self._speaker_embedding = gpt, spk
+                logger.info("XTTS voice reference updated: %s", self.reference_wav)
+
+    def synthesize_lang(self, text: str, lang: Lang, temperature: float = 0.65) -> np.ndarray:
         """Synthesize `text` in `lang` ("nl" or "en") using precomputed speaker latents."""
         cleaned = text.strip()
         if not cleaned:
@@ -194,14 +205,18 @@ class XTTSClone:
         if lang not in ("nl", "en"):
             raise ValueError(f"Unsupported language: {lang!r} (expected 'nl' or 'en')")
 
-        self.load()
-        out = self._model.inference(
-            text=cleaned,
-            language=lang,
-            gpt_cond_latent=self._gpt_cond_latent,
-            speaker_embedding=self._speaker_embedding,
-            enable_text_splitting=len(cleaned) > 200,
-        )
+        with self._lock:
+            self.load()
+            out = self._model.inference(
+                text=cleaned,
+                language=lang,
+                gpt_cond_latent=self._gpt_cond_latent,
+                speaker_embedding=self._speaker_embedding,
+                temperature=temperature,
+                top_p=0.75,
+                repetition_penalty=8.0,
+                enable_text_splitting=len(cleaned) > 200,
+            )
         wav = np.asarray(out["wav"], dtype=np.float32).reshape(-1)
         np.clip(wav, -1.0, 1.0, out=wav)
         return wav
@@ -306,7 +321,7 @@ class ChatterboxClone:
         self.load()
         _ = self.synthesize_lang("Hallo.", "nl")
 
-    def synthesize_lang(self, text: str, lang: Lang) -> np.ndarray:
+    def synthesize_lang(self, text: str, lang: Lang, temperature: float = 0.65) -> np.ndarray:
         """Synthesize `text` in `lang` ("nl" or "en") using precomputed speaker conditionals."""
         cleaned = text.strip()
         if not cleaned:

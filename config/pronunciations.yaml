@@ -1,0 +1,18 @@
+# Phonetic Dutch spellings for English terms, used with the cloned (XTTS) voice.
+#
+# reviewed:  checked by a human -> USED. The sentence is then spoken in ONE Dutch pass with the
+#            term written like this, which sounds the smoothest.
+# suggested: written by the LLM for new terms -> NOT used until you move it to `reviewed`
+#            (fix the spelling first if needed). Terms that aren't reviewed are spoken with the
+#            split method instead (same voice, the term itself in English).
+#
+# Tip: write the term the way a Flemish IT teacher says it, using Dutch sounds
+# (oe, ie, ee, ij, sj, dzj). Matching is case-insensitive.
+reviewed:
+  Docker: dokker
+  JSON: djee-son
+  pull request: poel rie-kwest
+suggested:
+  REST API: reest aepi
+  GET request: get rie-kwest
+  Java: djaa-va

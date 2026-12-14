@@ -7,7 +7,9 @@ stt:
   # vocabulary hint: English tech terms that should be transcribed as-is
   initial_prompt: "Reachy, we bespreken React, Vue, Proxmox, Docker, Kubernetes, TypeScript en een pull request."
 tts:
-  engine: piper
+  engine: xtts                   # xtts = your cloned voice (see "My voice" in the GUI); piper = built-in voices
+  reference: ../code/.voices/reference/user.wav
+  pronunciations: pronunciations.yaml
   voice: nl_BE-nathalie-medium   # downloaded to code/.voices/ on first use
   voice_en: en_US-amy-medium     # speaks the English terms from glossary.yaml ("" = off)
   glossary: glossary.yaml        # rule-based fallback + dutch_words overrides

@@ -52,7 +52,11 @@ class STTConfig(BaseModel):
 
 
 class TTSConfig(BaseModel):
-    engine: Literal["piper"] = "piper"
+    # "xtts": the teacher's cloned voice (needs `uv sync --extra xtts` + a recorded reference);
+    # falls back to "piper" automatically when either is missing
+    engine: Literal["piper", "xtts"] = "piper"
+    reference: str = "../code/.voices/reference/user.wav"  # relative to the config dir
+    pronunciations: str = "pronunciations.yaml"  # relative to the config dir
     voice: str = "nl_BE-nathalie-medium"
     # English voice for glossary terms inside Dutch speech; "" = speak everything in Dutch
     voice_en: str = "en_US-amy-medium"
