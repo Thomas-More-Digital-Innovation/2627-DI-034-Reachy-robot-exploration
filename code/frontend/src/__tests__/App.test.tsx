@@ -90,6 +90,10 @@ describe('App Live control page', () => {
       ws.emitState(makeState({ awake: true, busy: false }))
     })
 
+    // Only count robot command requests (the panel also loads /api/robot/limits once on mount)
+    const lookCalls = () =>
+      fetchMock.mock.calls.filter(([url]) => url === '/api/robot/look').length
+
     const bodyYawSlider = screen.getByLabelText('Body yaw') as HTMLInputElement
     expect(bodyYawSlider).toBeEnabled()
 
@@ -102,13 +106,13 @@ describe('App Live control page', () => {
     expect(screen.getByTestId('slider-body-yaw-value')).toHaveTextContent(
       '45.0°',
     )
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(lookCalls()).toBe(0)
 
     // Release slider -> sends exactly ONE look request with final value
     fireEvent.pointerUp(bodyYawSlider)
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(lookCalls()).toBe(1)
     })
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/robot/look',
@@ -120,7 +124,7 @@ describe('App Live control page', () => {
 
     // Subsequent pointerUp without dragging again does not send another request
     fireEvent.pointerUp(bodyYawSlider)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(lookCalls()).toBe(1)
   })
 
   it('disables Look/Nudge controls when state.awake is false and enables when awake && !busy', () => {

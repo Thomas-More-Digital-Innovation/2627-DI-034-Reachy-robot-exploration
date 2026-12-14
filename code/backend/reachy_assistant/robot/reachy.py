@@ -49,6 +49,7 @@ log = logging.getLogger(__name__)
 WAKE_SECONDS = 4.0
 SLEEP_PREP_SECONDS = 3.0
 SLEEP_WAIT_TIMEOUT = 8.0
+BODY_MOTOR = "body_rotation"
 
 
 def _lowpass(
@@ -77,6 +78,9 @@ class ReachyRobotController:
         self._stop_evt = threading.Event()
         self._threads: list[threading.Thread] = []
         self._media_ok = False
+        # The body motor hunts (shakes) around its target when standing still. The body is a
+        # turntable (no gravity load), so it is safe to switch ONLY its torque off when idle.
+        self._body_relaxed = False
 
     # ------------------------------------------------------------------ REST helpers
     def _get(self, path: str, timeout: float = 3.0) -> Any:
@@ -214,6 +218,7 @@ class ReachyRobotController:
             self._resolve_conflicts()
             self._mini.stop_head_tracking()
             self._mini.enable_motors()  # daemon pins targets to present pose: no snap
+            self._body_relaxed = False
             with self._lock:
                 self._state.motors = "enabled"
             neutral = Pose()
@@ -238,6 +243,9 @@ class ReachyRobotController:
         try:
             if self._mini is not None:
                 try:
+                    if self._body_relaxed:
+                        self._mini.enable_motors()  # pins every target to its present position
+                        self._body_relaxed = False
                     head, body = self._sdk_target(Pose())
                     self._mini.goto_target(head=head, body_yaw=body, duration=SLEEP_PREP_SECONDS)
                 except Exception:  # noqa: BLE001 - still go to sleep via REST below
@@ -314,6 +322,8 @@ class ReachyRobotController:
         last_sent: Pose | None = None
         smooth: tuple[float, float, float] | None = None  # low-passed (body, head_yaw, pitch)
         tau = max(0.0, self.cfg.smoothing_s)
+        relax_after = self.cfg.body_relax_after_s
+        idle_since: float | None = None
         read_every = max(1, self.cfg.control_hz // 10)
         i = 0
         # timing stats, logged every 10 s while streaming
@@ -337,11 +347,23 @@ class ReachyRobotController:
                         smooth = _lowpass(smooth, raw, 1.0 - math.exp(-dt / tau))
                     pose = Pose(body_yaw_deg=smooth[0], head_yaw_deg=smooth[1], head_pitch_deg=smooth[2])
                     if last_sent is None or pose != last_sent:
+                        if self._body_relaxed:
+                            # Re-torque without a jump: the limp body may have been nudged, so
+                            # first move its target to where it really is, then enable, then
+                            # continue the ramp from there.
+                            pose, smooth = self._unrelax_body(pose, smooth)
                         head, body = self._sdk_target(pose)
                         t_send = time.perf_counter()
                         self._mini.set_target(head=head, body_yaw=body)
                         worst_send = max(worst_send, time.perf_counter() - t_send)
                         last_sent = pose
+                        idle_since = None
+                    elif relax_after > 0 and not self._body_relaxed:
+                        idle_since = idle_since if idle_since is not None else now
+                        if now - idle_since >= relax_after:
+                            self._mini.disable_motors(ids=[BODY_MOTOR])
+                            self._body_relaxed = True
+                            log.info("body idle: body motor relaxed (head stays powered)")
                     n_ticks += 1
                     worst_dt = max(worst_dt, raw_dt)
                     late += raw_dt > 1.5 * period
@@ -357,6 +379,7 @@ class ReachyRobotController:
                 else:
                     last_sent = None
                     smooth = None
+                    idle_since = None
                 if i % read_every == 0 and self._mini is not None:
                     present = self._read_present()
                     with self._lock:
@@ -376,6 +399,24 @@ class ReachyRobotController:
                 next_tick = time.perf_counter()
                 delay = 0.0
             time.sleep(max(0.0, delay))
+
+    def _unrelax_body(
+        self, pose: Pose, smooth: tuple[float, float, float]
+    ) -> tuple[Pose, tuple[float, float, float]]:
+        """Switch the body motor back on at its present angle; return the pose to send now."""
+        assert self._mini is not None
+        present_body = math.degrees(self._mini.get_current_joint_positions()[0][0])
+        with self._limiter_lock:
+            axis = self._limiter.body_yaw
+            axis.value = present_body  # ramp continues from the real angle
+            axis.velocity = 0.0
+        start = pose.model_copy(update={"body_yaw_deg": present_body})
+        head, body = self._sdk_target(start)
+        self._mini.set_target(head=head, body_yaw=body)  # daemon target := present (no snap)
+        self._mini.enable_motors(ids=[BODY_MOTOR])
+        self._body_relaxed = False
+        log.info("moving: body motor re-enabled at %.1f deg", present_body)
+        return start, (present_body, smooth[1], smooth[2])
 
     def _monitor_loop(self) -> None:
         """Slow REST polling: DOA, motor mode and app conflicts."""

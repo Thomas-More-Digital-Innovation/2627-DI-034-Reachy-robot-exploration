@@ -32,6 +32,7 @@ class RobotConfig(BaseModel):
     speed: Speed
     control_hz: int
     smoothing_s: float = 0.08
+    body_relax_after_s: float = 1.0  # 0 = never relax the body motor
 
 
 class Endpoint(BaseModel):

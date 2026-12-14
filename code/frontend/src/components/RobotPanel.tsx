@@ -1,4 +1,4 @@
-import { POSE_LIMITS } from '../api/types'
+import { useLimits } from '../api/useLimits'
 import type { LookRequest, NudgeRequest, RobotState } from '../api/types'
 import { PoseSlider } from './PoseSlider'
 
@@ -33,6 +33,7 @@ export function RobotPanel({
   onLook,
   onNudge,
 }: RobotPanelProps) {
+  const limits = useLimits()
   const isLifecyclePending = lifecyclePending !== null
   const motionDisabled = !state || !state.awake || state.busy || isLifecyclePending
   const lifecycleDisabled = !state || isLifecyclePending || state.busy
@@ -146,8 +147,8 @@ export function RobotPanel({
           <PoseSlider
             id="slider-body-yaw"
             label="Body yaw"
-            min={POSE_LIMITS.body_yaw_deg.min}
-            max={POSE_LIMITS.body_yaw_deg.max}
+            min={limits.body_yaw_deg.min}
+            max={limits.body_yaw_deg.max}
             step={1}
             targetValue={state?.target.body_yaw_deg ?? 0}
             disabled={motionDisabled}
@@ -156,8 +157,8 @@ export function RobotPanel({
           <PoseSlider
             id="slider-head-yaw"
             label="Head yaw"
-            min={POSE_LIMITS.head_yaw_deg.min}
-            max={POSE_LIMITS.head_yaw_deg.max}
+            min={limits.head_yaw_deg.min}
+            max={limits.head_yaw_deg.max}
             step={0.5}
             targetValue={state?.target.head_yaw_deg ?? 0}
             disabled={motionDisabled}
@@ -166,8 +167,8 @@ export function RobotPanel({
           <PoseSlider
             id="slider-head-pitch"
             label="Head pitch"
-            min={POSE_LIMITS.head_pitch_deg.min}
-            max={POSE_LIMITS.head_pitch_deg.max}
+            min={limits.head_pitch_deg.min}
+            max={limits.head_pitch_deg.max}
             step={0.5}
             targetValue={state?.target.head_pitch_deg ?? 0}
             disabled={motionDisabled}

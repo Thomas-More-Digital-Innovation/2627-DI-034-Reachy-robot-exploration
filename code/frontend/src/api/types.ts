@@ -49,6 +49,6 @@ export interface RobotStateWsMessage {
 
 export const POSE_LIMITS = {
   body_yaw_deg: { min: -90, max: 90 },
-  head_yaw_deg: { min: -12, max: 12 },
-  head_pitch_deg: { min: -15, max: 15 },
+  head_yaw_deg: { min: -45, max: 45 },
+  head_pitch_deg: { min: -30, max: 30 },
 } as const
