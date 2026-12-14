@@ -35,7 +35,14 @@ Date: 2026-12-14. Branch `phase0-spike`. Laptop on the robot's hotspot (`reachy-
    - Enabling the motors is safe: the daemon first sets every target to the present position.
    - The daemon **ignores `set_target` while a move is running**, so don't mix `goto_target` and streaming.
    - Losing the WebRTC session frees the lock, and the daemon then does an "idle reset" (sleep, then motors off) after 1.5 s.
-3. **Open issues:**
+3. **Motor check (2026-12-14, slow, app stopped, autostart disabled):**
+   - **stewart_2** sits a constant **−10 to −13°** from its target (present beyond target) in every pose. The exception is roll −8°, where it improves to −3.5°.
+   - **stewart_5** is off by **+3 to +10°** in the opposite direction, and stewart_4 by up to −6°. All other joints are within 2.5°.
+   - The errors don't settle out over time. Two motors with steady errors of opposite sign suggests they are fighting each other through the closed Stewart linkage, i.e. a calibration offset or a mechanical bind (rod, ball joint, cable) on 2 or 5.
+   - **Dead zone:** returning to yaw 0 stops at **+4.0°** coming from +8 and **+0.7°** coming from −8, and stays there after 3 s. That is about 3–4° of hysteresis.
+   - **Small smooth motion:** a 5° / 0.2 Hz sine reached only 2.0° (reported) or 3.1° (camera), with a lag of **440 ms (reported)** and **675 ms (camera)**. Small, slow following moves are currently poor.
+   - Not known whether this existed before the three accidental head drops earlier that day.
+4. **Open issues:**
    - One Stewart joint has a constant error of about 10–11° between target and present, even at rest. Find out which joint and whether it is calibration or mechanical.
    - Returning to yaw 0° read 5° (and 2.6° after rising to neutral). Check whether this is settling time or a dead zone.
    - Measure the video and control latency again with the app stopped.
