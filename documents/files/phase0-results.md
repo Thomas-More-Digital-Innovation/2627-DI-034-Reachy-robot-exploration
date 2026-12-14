@@ -65,7 +65,23 @@ Notes:
 - Our part of the V100 cluster is `LLM_URL=http://172.16.41.11:11438` with `LLM_API_STYLE=openai` (llama.cpp, `/v1/...`) and `OLLAMA_URL=http://172.16.41.11:11435` (down at test time). Port 11434 on the cluster is someone else's Ollama: don't use it.
 - The RTX already serves `qwen3.8:27b`, a good main-LLM candidate. It is shared with IMODAR, so watch VRAM: the 27B model plus STT/TTS may not fit together in 24 GB.
 
+## LLM speed (V100 `:11438`, `qwen3.8:27b`, thinking off)
+
+Three short Dutch classroom questions, streamed (`code/spike/probe_llm_speed.py`):
+
+| Round | First answer token | Total | Prompt processing | Generation | Tokens |
+|---|---|---|---|---|---|
+| 1 | 1.35 s | 2.58 s | 862 ms | 57.8 tok/s | 72 |
+| 2 | 0.89 s | 2.55 s | 685 ms | 60.4 tok/s | 101 |
+| 3 | 1.05 s | 2.22 s | 699 ms | 60.0 tok/s | 71 |
+
+- `chat_template_kwargs: {enable_thinking: false}` works: no reasoning output.
+- The first token takes **0.9–1.35 s**, and **0.7–0.9 s of that is prompt processing**, even for a short prompt. Reusing a fixed system prompt (llama.cpp prompt cache, `cache_prompt`) should cut this. Measure it again with the real system prompt.
+- **About 60 tok/s** is far faster than speech, so the TTS is the bottleneck, not the LLM.
+- **Dutch quality is good,** and technical terms stay English (React, Vue, Proxmox, pull request, snapshots, codebase).
+- **The model ignored the `<en>…</en>` tagging instruction completely.** The planned glossary-based splitter is therefore **required**, not a fallback. Alternatively, force tags via llama.cpp grammar/JSON-schema output.
+- Answers ran a bit long for speech (3–4 sentences). Tighten the system prompt and `max_tokens`.
+
 ## Not done yet
 
-- Answer-speed test (time to first token, tokens/s) on the RTX `qwen3.8:27b` with a Dutch prompt. Not run yet.
 - Speaker-to-mic acoustic delay: use an external sound source (e.g. a phone clap) instead of the robot's own speaker.
