@@ -179,6 +179,20 @@ class PoseLimiter:
             self.head_pitch.velocity = min(self.head_pitch.velocity, 0.0)
         return Pose(body_yaw_deg=body, head_yaw_deg=yaw, head_pitch_deg=pitch)
 
+    def step_with_expression(self, dt: float, yaw_deg: float, pitch_deg: float) -> Pose:
+        """Compose gestures before limiting, preserving the caller's aiming target."""
+        aim = self.target()
+        try:
+            self.set_target(
+                LookRequest(
+                    head_yaw_deg=aim.head_yaw_deg + yaw_deg,
+                    head_pitch_deg=aim.head_pitch_deg + pitch_deg,
+                )
+            )
+            return self.step(dt)
+        finally:
+            self.set_target(LookRequest(**aim.model_dump()))
+
     def target(self) -> Pose:
         return Pose(
             body_yaw_deg=self.body_yaw.target,

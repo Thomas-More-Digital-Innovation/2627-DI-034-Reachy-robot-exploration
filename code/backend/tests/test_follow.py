@@ -14,12 +14,16 @@ class StubController:
     def __init__(self, target: Pose | None = None) -> None:
         self._state = RobotState(target=target or Pose(), awake=True)
         self.looks: list[LookRequest] = []
+        self.stops = 0
 
     def state(self) -> RobotState:
         return self._state
 
     def look(self, req: LookRequest) -> None:
         self.looks.append(req)
+
+    def stop(self) -> None:
+        self.stops += 1
 
 
 def _locked(u: float, v: float, ts: float) -> tuple[Target, VisionStatus]:
@@ -115,3 +119,76 @@ def test_head_compensates_for_body_when_face_centered() -> None:
     req = fc.plan(_locked(CX, CY, 100.25)[0], FRAME, 100.3)
     assert req is not None
     assert abs((req.head_yaw_deg or 0) - 15) < 0.1
+
+
+def test_sentry_waits_for_brief_loss_then_sweeps_both_sides(monkeypatch) -> None:
+    ctrl = StubController()
+    fc = _fc(ctrl)
+    status = VisionStatus(mode="teacher", state="lost", frame_size=FRAME)
+    for i in range(250):
+        now = 100.0 + i / 10
+        monkeypatch.setattr("reachy_assistant.vision.follow.time.time", lambda now=now: now)
+        fc.on_target(None, status)
+        if i < 6:
+            assert not ctrl.looks
+        if ctrl.looks:
+            ctrl._state.present = Pose(**ctrl.looks[-1].model_dump())
+    assert max(r.body_yaw_deg or 0 for r in ctrl.looks) >= 89
+    assert min(r.body_yaw_deg or 0 for r in ctrl.looks) <= -89
+    assert any((r.head_pitch_deg or 0) < -10 for r in ctrl.looks)
+    assert all(abs(r.head_yaw_deg or 0) <= 45 for r in ctrl.looks)
+    # No large target jumps, including when reversing at an endpoint.
+    assert all(
+        abs((b.body_yaw_deg or 0) - (a.body_yaw_deg or 0)) <= 2.51
+        for a, b in zip(ctrl.looks, ctrl.looks[1:], strict=False)
+    )
+
+
+def test_sentry_reacquires_centered_face_immediately(monkeypatch) -> None:
+    ctrl = StubController()
+    fc = _fc(ctrl, sentry_delay_s=0)
+    monkeypatch.setattr("reachy_assistant.vision.follow.time.time", lambda: 100.0)
+    fc.on_target(None, VisionStatus(mode="any_face", state="searching"))
+    monkeypatch.setattr("reachy_assistant.vision.follow.time.time", lambda: 100.1)
+    fc.on_target(None, VisionStatus(mode="any_face", state="searching"))
+    assert (ctrl.looks[-1].body_yaw_deg or 0) > 0
+    fc.record_pose(99.9, Pose())
+    monkeypatch.setattr("reachy_assistant.vision.follow.time.time", lambda: 100.2)
+    fc.on_target(*_locked(CX, CY, 100.2))
+    assert abs(ctrl.looks[-1].body_yaw_deg or 0) < 0.1
+    assert fc._scan_goal is None
+
+
+def test_sentry_stops_on_off_enrollment_sleep_and_busy(monkeypatch) -> None:
+    for condition in ("off", "enroll", "sleep", "busy", "disabled"):
+        ctrl = StubController()
+        fc = _fc(ctrl, sentry_delay_s=0)
+        monkeypatch.setattr("reachy_assistant.vision.follow.time.time", lambda: 100.0)
+        status = VisionStatus(mode="teacher", state="searching")
+        fc.on_target(None, status)
+        if condition == "off":
+            status.mode = "off"
+        elif condition == "enroll":
+            status.enrolling = "David"
+        elif condition == "sleep":
+            ctrl._state.awake = False
+        elif condition == "busy":
+            ctrl._state.busy = True
+        else:
+            fc.enabled = False
+        fc.on_target(None, status)
+        assert ctrl.stops == 1
+        assert fc._scan_goal is None
+        assert len(ctrl.looks) == 1
+
+
+def test_sentry_waypoints_respect_configured_limits() -> None:
+    from reachy_assistant.config import Limits
+
+    limits = Limits(body_yaw_deg=(-40, 50), head_yaw_deg=(-20, 25), head_pitch_deg=(-5, 10))
+    fc = FollowController(StubController(), limits=limits)
+    for i in range(4):
+        goal = fc._sentry_waypoint(i)
+        assert -40 <= goal.body_yaw_deg <= 50
+        assert -20 <= goal.head_yaw_deg <= 25
+        assert -5 <= goal.head_pitch_deg <= 0

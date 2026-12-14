@@ -21,6 +21,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+from reachy_assistant.config import Limits
 from reachy_assistant.robot.types import LookRequest, Pose, RobotController
 from reachy_assistant.vision.camera import pixel_to_angles
 from reachy_assistant.vision.types import Target, VisionStatus
@@ -37,10 +38,15 @@ class FollowConfig:
     body_hysteresis_deg: float = 15.0  # head may look this far sideways before the body turns
     max_rate_hz: float = 20.0
     sample_hz: float = 20.0  # pose history sampling
+    sentry_delay_s: float = 0.6  # allow brief occlusions before starting a scan
+    sentry_dwell_s: float = 0.5
+    sentry_speed_deg_s: float = 25.0
 
 
 class FollowController:
-    def __init__(self, controller: RobotController, cfg: FollowConfig | None = None) -> None:
+    def __init__(
+        self, controller: RobotController, cfg: FollowConfig | None = None, *, limits: Limits | None = None
+    ) -> None:
         self.controller = controller
         self.cfg = cfg or FollowConfig()
         self._history: deque[tuple[float, Pose]] = deque(maxlen=200)  # ~10 s at 20 Hz
@@ -50,6 +56,13 @@ class FollowController:
         self._last_sent_t = 0.0
         self._last_sent: LookRequest | None = None
         self.enabled = True
+        self._limits = limits
+        self._missing_since: float | None = None
+        self._scan_goal: Pose | None = None
+        self._scan_command: Pose | None = None
+        self._scan_index = 0
+        self._scan_arrived: float | None = None
+        self._scan_last_t = 0.0
 
     # ---------------------------------------------------------------- pose history
     def start(self) -> None:
@@ -99,13 +112,20 @@ class FollowController:
         )
 
     # ---------------------------------------------------------------- following
-    def plan(self, target: Target, frame_size: tuple[int, int], now: float) -> LookRequest | None:
+    def plan(
+        self, target: Target, frame_size: tuple[int, int], now: float, *, force: bool = False
+    ) -> LookRequest | None:
         """Look request for this target, or None if no correction is needed."""
         w, h = frame_size
         d_yaw, d_pitch = pixel_to_angles(target.u, target.v, w, h)
         state = self.controller.state()
         body_moving = abs(state.target.body_yaw_deg - state.present.body_yaw_deg) >= self.cfg.min_change_deg
-        if not body_moving and abs(d_yaw) < self.cfg.deadband_deg and abs(d_pitch) < self.cfg.deadband_deg:
+        if (
+            not force
+            and not body_moving
+            and abs(d_yaw) < self.cfg.deadband_deg
+            and abs(d_pitch) < self.cfg.deadband_deg
+        ):
             return None
         seen_from = self.pose_at(target.frame_ts - self.cfg.video_latency_s)
         if seen_from is None:
@@ -122,14 +142,87 @@ class FollowController:
         head = want_yaw - state.present.body_yaw_deg
         return LookRequest(body_yaw_deg=body, head_yaw_deg=head, head_pitch_deg=want_pitch)
 
+    def _reset_sentry(self, *, stop: bool = False) -> None:
+        if stop and self._scan_goal is not None:
+            self.controller.stop()
+        self._missing_since = None
+        self._scan_goal = None
+        self._scan_command = None
+        self._scan_arrived = None
+
+    def _sentry_waypoint(self, index: int) -> Pose:
+        # Sweep both sides at eye level, then a little higher. The combined body/head
+        # aim covers behind the shoulders without exceeding the robot's rotation limits.
+        side = 1 if index % 2 == 0 else -1
+        body, head, pitch = side * 90.0, side * 45.0, 0.0 if index % 4 < 2 else -12.0
+        limits = self._limits
+        if limits is not None:
+            body = max(limits.body_yaw_deg[0], min(limits.body_yaw_deg[1], body))
+            head = max(limits.head_yaw_deg[0], min(limits.head_yaw_deg[1], head))
+            pitch = max(limits.head_pitch_deg[0], min(limits.head_pitch_deg[1], pitch))
+        return Pose(body_yaw_deg=body, head_yaw_deg=head, head_pitch_deg=pitch)
+
+    def _sentry(self, now: float, present: Pose) -> LookRequest | None:
+        if self._missing_since is None:
+            self._missing_since = now
+        if now - self._missing_since < self.cfg.sentry_delay_s:
+            return None
+        if self._scan_goal is None:
+            self._scan_index = 0 if present.body_yaw_deg + present.head_yaw_deg >= 0 else 1
+            self._scan_goal = self._sentry_waypoint(self._scan_index)
+            self._scan_command = present.model_copy()
+            self._scan_last_t = now
+            self._last_sent = None
+        goal = self._scan_goal
+        if all(abs(getattr(present, axis) - value) < 3 for axis, value in goal.model_dump().items()):
+            if self._scan_arrived is None:
+                self._scan_arrived = now
+            if now - self._scan_arrived >= self.cfg.sentry_dwell_s:
+                self._scan_index = (self._scan_index + 1) % 4
+                goal = self._scan_goal = self._sentry_waypoint(self._scan_index)
+                self._scan_arrived = None
+        else:
+            self._scan_arrived = None
+        # Advance a slow moving target; the normal motor limiter still controls
+        # acceleration and clamps all axes, including the head/body collision envelope.
+        step = self.cfg.sentry_speed_deg_s * max(0.0, min(now - self._scan_last_t, 0.2))
+        command = self._scan_command or present
+        self._scan_command = Pose(
+            **{
+                axis: old + max(-step, min(step, getattr(goal, axis) - old))
+                for axis, old in command.model_dump().items()
+            }
+        )
+        self._scan_last_t = now
+        return LookRequest(**self._scan_command.model_dump())
+
     def on_target(self, target: Target | None, status: VisionStatus) -> None:
-        """Vision worker callback (worker thread, ~12 Hz)."""
-        if not self.enabled or target is None or status.state != "locked" or status.frame_size is None:
-            return  # lost/searching: hold the last aim
+        """Follow visible targets; otherwise scan until an eligible face is reacquired."""
+        state = self.controller.state()
+        if (
+            not self.enabled
+            or status.mode == "off"
+            or status.enrolling is not None
+            or not state.awake
+            or state.busy
+        ):
+            self._reset_sentry(stop=True)
+            self._last_sent = None
+            return
         now = time.time()
         if now - self._last_sent_t < 1.0 / self.cfg.max_rate_hz:
             return
-        req = self.plan(target, status.frame_size, now)
+        if target is not None and status.state == "locked" and status.frame_size is not None:
+            reacquired = self._scan_goal is not None
+            self._reset_sentry()
+            if reacquired:
+                self._last_sent = None
+            req = self.plan(target, status.frame_size, now, force=reacquired)
+        elif status.state in ("lost", "searching"):
+            req = self._sentry(now, state.present)
+        else:
+            self._reset_sentry(stop=True)
+            return
         if req is None:
             return
         last = self._last_sent
@@ -138,5 +231,5 @@ class FollowController:
             for f in ("body_yaw_deg", "head_yaw_deg", "head_pitch_deg")
         ):
             return
-        self.controller.look(req)  # ignored by the controller while asleep/busy
+        self.controller.look(req)
         self._last_sent, self._last_sent_t = req, now

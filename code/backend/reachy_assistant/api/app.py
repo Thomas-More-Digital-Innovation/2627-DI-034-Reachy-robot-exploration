@@ -277,7 +277,7 @@ def main() -> None:
                 "Could not load follow controller (%s); running vision without follow motion.", exc
             )
         else:
-            follow_controller = follow_mod.FollowController(controller)
+            follow_controller = follow_mod.FollowController(controller, limits=settings.robot.limits)
             vision.on_target = follow_controller.on_target
             follow = follow_controller
     app = create_app(controller, settings, pipeline=pipeline, hub=hub, vision=vision, follow=follow)

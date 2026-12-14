@@ -36,6 +36,7 @@ from reachy_mini.utils import create_head_pose  # noqa: E402
 from scipy.spatial.transform import Rotation  # noqa: E402
 
 from reachy_assistant.config import RobotConfig  # noqa: E402
+from reachy_assistant.robot.expression import SpeakingMotion  # noqa: E402
 from reachy_assistant.robot.motion import PoseLimiter  # noqa: E402
 from reachy_assistant.robot.types import (  # noqa: E402
     AUDIO_IN_RATE,
@@ -78,6 +79,7 @@ class ReachyRobotController:
         self._in_rate = AUDIO_IN_RATE
         self._out_rate = 16000
         self._playing_until = 0.0
+        self._speaking_motion = SpeakingMotion()
 
     # ------------------------------------------------------------------ REST helpers
     def _get(self, path: str, timeout: float = 3.0) -> Any:
@@ -221,7 +223,13 @@ class ReachyRobotController:
                 self._state.motors = "enabled"
             neutral = Pose()
             head, body = self._sdk_target(neutral)
-            self._mini.goto_target(head=head, body_yaw=body, duration=WAKE_SECONDS)
+            self._mini.goto_target(
+                head=head,
+                body_yaw=body,
+                antennas=[math.radians(-10), math.radians(10)],
+                duration=WAKE_SECONDS,
+            )
+            self._speaking_motion = SpeakingMotion()
             with self._limiter_lock:
                 self._limiter.reset(neutral)
             with self._lock:
@@ -318,6 +326,7 @@ class ReachyRobotController:
         last = time.perf_counter()
         next_tick = last
         last_sent: Pose | None = None
+        last_antennas: tuple[float, float] | None = None
         relax_after = self.cfg.body_relax_after_s
         idle_since: float | None = None
         read_every = max(1, self.cfg.control_hz // 10)
@@ -332,9 +341,11 @@ class ReachyRobotController:
                 with self._lock:
                     streaming = self._state.awake and not self._state.busy and not self._state.conflict
                 if streaming and self._mini is not None:
+                    expression = self._speaking_motion.step(self.audio_playing(), dt)
                     with self._limiter_lock:
-                        lim = self._limiter.step(dt)
-                    pose = lim
+                        pose = self._limiter.step_with_expression(
+                            dt, expression.head_yaw_deg, expression.head_pitch_deg
+                        )
                     if last_sent is None or pose != last_sent:
                         if self._body_relaxed:
                             # Re-torque without a jump: the limp body may have been nudged, so
@@ -343,16 +354,21 @@ class ReachyRobotController:
                             pose = self._unrelax_body(pose)
                         head, body = self._sdk_target(pose)
                         t_send = time.perf_counter()
-                        self._mini.set_target(head=head, body_yaw=body)
+                        self._mini.set_target(head=head, body_yaw=body, antennas=list(expression.antennas))
+                        last_antennas = expression.antennas
                         worst_send = max(worst_send, time.perf_counter() - t_send)
                         last_sent = pose
                         idle_since = None
-                    elif relax_after > 0 and not self._body_relaxed:
-                        idle_since = idle_since if idle_since is not None else now
-                        if now - idle_since >= relax_after:
-                            self._mini.disable_motors(ids=[BODY_MOTOR])
-                            self._body_relaxed = True
-                            log.info("body idle: body motor relaxed (head stays powered)")
+                    else:
+                        if expression.antennas != last_antennas:
+                            self._mini.set_target(antennas=list(expression.antennas))
+                            last_antennas = expression.antennas
+                        if relax_after > 0 and not self._body_relaxed:
+                            idle_since = idle_since if idle_since is not None else now
+                            if now - idle_since >= relax_after:
+                                self._mini.disable_motors(ids=[BODY_MOTOR])
+                                self._body_relaxed = True
+                                log.info("body idle: body motor relaxed (head stays powered)")
                     n_ticks += 1
                     worst_dt = max(worst_dt, raw_dt)
                     late += raw_dt > 1.5 * period
@@ -367,6 +383,7 @@ class ReachyRobotController:
                         stats_t0, n_ticks, worst_dt, worst_send, late = now, 0, 0.0, 0.0, 0
                 else:
                     last_sent = None
+                    last_antennas = None
                     idle_since = None
                 if i % read_every == 0 and self._mini is not None:
                     present = self._read_present()
