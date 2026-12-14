@@ -43,9 +43,41 @@ class Endpoint(BaseModel):
     model: str
 
 
+class STTConfig(BaseModel):
+    model: str = "large-v3-turbo"
+    device: str = "cuda"
+    compute_type: str = "int8_float16"
+    language: str = "nl"
+    initial_prompt: str = ""
+
+
+class TTSConfig(BaseModel):
+    engine: Literal["piper"] = "piper"
+    voice: str = "nl_BE-nathalie-medium"
+
+
+class LLMGenConfig(BaseModel):
+    max_tokens: int = 160
+    temperature: float = 0.6
+    history_turns: int = 6
+
+
+class PersonaConfig(BaseModel):
+    name: str = "Reachy"
+    system_prompt: str = "Je bent een behulpzame klasassistent. Antwoord kort in het Nederlands."
+
+
+class VoiceConfig(BaseModel):
+    stt: STTConfig = STTConfig()
+    tts: TTSConfig = TTSConfig()
+    llm: LLMGenConfig = LLMGenConfig()
+    persona: PersonaConfig = PersonaConfig()
+
+
 class Settings(BaseModel):
     robot: RobotConfig
     endpoints: dict[str, Endpoint]
+    voice: VoiceConfig = VoiceConfig()
     use_fake_robot: bool = False
     port: int = 8100
 
@@ -64,6 +96,12 @@ def load_settings(config_dir: Path | None = None) -> Settings:
     with (resolved_dir / "endpoints.yaml").open("r", encoding="utf-8") as fh:
         endpoints_raw = yaml.safe_load(fh) or {}
 
+    voice_path = resolved_dir / "voice.yaml"
+    voice_raw: dict[str, object] = {}
+    if voice_path.exists():
+        with voice_path.open("r", encoding="utf-8") as fh:
+            voice_raw = yaml.safe_load(fh) or {}
+
     robot = RobotConfig.model_validate(robot_raw)
     endpoints = {name: Endpoint.model_validate(cfg) for name, cfg in endpoints_raw.items()}
 
@@ -74,6 +112,7 @@ def load_settings(config_dir: Path | None = None) -> Settings:
     return Settings(
         robot=robot,
         endpoints=endpoints,
+        voice=VoiceConfig.model_validate(voice_raw),
         use_fake_robot=use_fake_robot,
         port=port,
     )

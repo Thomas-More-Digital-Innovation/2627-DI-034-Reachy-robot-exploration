@@ -206,3 +206,19 @@ class FakeRobotController:
         with self._lock:
             self._limiter.freeze()
             self._message = "stopped"
+
+    # ---- audio stubs (Phase 2): silent mic, playback is discarded ----
+    def audio_start(self) -> None:
+        return None
+
+    def audio_read(self) -> np.ndarray | None:
+        return None
+
+    def audio_play(self, pcm: np.ndarray, sample_rate: int) -> None:
+        return None
+
+    def audio_stop_playback(self) -> None:
+        return None
+
+    def audio_playing(self) -> bool:
+        return False

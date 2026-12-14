@@ -67,3 +67,14 @@ class RobotController(Protocol):
     def look(self, req: LookRequest) -> None: ...
     def nudge(self, req: NudgeRequest) -> None: ...
     def stop(self) -> None: ...  # freeze target at present pose, motors stay on
+
+    # ---- audio (Phase 2). Mic input is always float32 MONO at AUDIO_IN_RATE. ----
+    def audio_start(self) -> None: ...  # start mic capture and speaker playback (idempotent)
+    def audio_read(self) -> np.ndarray | None: ...  # next mic chunk, float32 mono 16 kHz, or None
+    # enqueue float32 mono at any rate for the speaker; returns fast
+    def audio_play(self, pcm: np.ndarray, sample_rate: int) -> None: ...
+    def audio_stop_playback(self) -> None: ...  # barge-in: drop everything queued/playing now
+    def audio_playing(self) -> bool: ...  # True while queued audio is still being played (estimate)
+
+
+AUDIO_IN_RATE = 16000

@@ -1,0 +1,23 @@
+# Phase 2 voice settings (loaded into Settings.voice)
+stt:
+  model: large-v3-turbo          # faster-whisper model name
+  device: cuda                   # cuda | cpu
+  compute_type: int8_float16
+  language: nl
+  # vocabulary hint: English tech terms that should be transcribed as-is
+  initial_prompt: "We bespreken React, Vue, Proxmox, Docker, Kubernetes, TypeScript en een pull request."
+tts:
+  engine: piper
+  voice: nl_BE-nathalie-medium   # downloaded to code/.voices/ on first use
+llm:
+  max_tokens: 160
+  temperature: 0.6
+  history_turns: 6               # user+assistant pairs kept as context
+persona:
+  name: Reachy
+  system_prompt: >-
+    Je bent Reachy, een vriendelijke klasassistent-robot in een Vlaamse IT-les.
+    Antwoord in natuurlijk, kort Vlaams Nederlands: hoogstens drie korte zinnen.
+    Laat technische termen zoals React, Vue, Proxmox, Docker en pull request in het Engels.
+    Gebruik geen markdown, geen lijstjes, geen emoji en geen code: alles wordt uitgesproken.
+    Zeg eerlijk als je iets niet weet.
