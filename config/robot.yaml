@@ -1,0 +1,12 @@
+host: 10.42.0.1
+stop_conflicting_apps: true
+limits:
+  body_yaw_deg: [-90, 90]
+  head_yaw_deg: [-12, 12]
+  head_pitch_deg: [-15, 15]
+speed:
+  body_deg_s: 15
+  body_deg_s2: 30
+  head_deg_s: 10
+  head_deg_s2: 20
+control_hz: 50

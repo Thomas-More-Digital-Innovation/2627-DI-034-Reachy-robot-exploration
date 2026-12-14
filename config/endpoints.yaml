@@ -1,0 +1,8 @@
+llm:
+  url: http://172.16.41.11:11438
+  api_style: openai
+  model: qwen3.8:27b
+llm_fallback:
+  url: http://10.19.10.231:11434
+  api_style: ollama
+  model: qwen3.8:27b
