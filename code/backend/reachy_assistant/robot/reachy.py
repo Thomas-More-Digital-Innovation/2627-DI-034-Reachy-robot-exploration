@@ -1,0 +1,341 @@
+"""Real Reachy Mini controller: the single owner of robot motion.
+
+Safety rules (learned in Phase 0, see documents/files/phase0-results.md):
+- Never cut torque outside the sleep pose: sleep sequence first, wait until no move is
+  running, then disable motors. Every exit path goes through `_safe_sleep_and_disable`.
+- All motion is slow and ramped: wake/sleep use long min-jerk gotos; live aiming streams
+  targets from a rate/acceleration-limited PoseLimiter. No step targets.
+- One motion owner: conflicting daemon apps (e.g. the conversation app, which streams a
+  breathing animation) are stopped (or reported) before we move. Streaming and gotos are
+  never mixed: the control loop pauses while a wake/sleep sequence runs.
+- The body does the coarse aiming (accurate); the head only makes small corrections.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+import requests
+
+# The SDK's WebRTC media backend needs the GStreamer Rust webrtc plugin, built by
+# code/scripts/build-gst-webrtc.sh into code/.gst-plugins. Must be set before GStreamer loads.
+_GST_DIR = Path(__file__).resolve().parents[3] / ".gst-plugins"
+if _GST_DIR.is_dir():
+    os.environ.setdefault("GST_PLUGIN_PATH", str(_GST_DIR))
+
+from reachy_mini import ReachyMini  # noqa: E402
+from reachy_mini.utils import create_head_pose  # noqa: E402
+from scipy.spatial.transform import Rotation  # noqa: E402
+
+from reachy_assistant.config import RobotConfig  # noqa: E402
+from reachy_assistant.robot.motion import PoseLimiter  # noqa: E402
+from reachy_assistant.robot.types import (  # noqa: E402
+    Doa,
+    LookRequest,
+    NudgeRequest,
+    Pose,
+    RobotState,
+)
+
+log = logging.getLogger(__name__)
+
+WAKE_SECONDS = 4.0
+SLEEP_PREP_SECONDS = 3.0
+SLEEP_WAIT_TIMEOUT = 8.0
+
+
+class ReachyRobotController:
+    """RobotController for a real Reachy Mini Wireless reached over the network."""
+
+    def __init__(self, cfg: RobotConfig) -> None:
+        self.cfg = cfg
+        self.base = f"http://{cfg.host}:8000"
+        self._http = requests.Session()
+        self._lock = threading.RLock()
+        self._mini: Optional[ReachyMini] = None
+        self._limiter = PoseLimiter(cfg)
+        self._state = RobotState()
+        self._stop_evt = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._media_ok = False
+
+    # ------------------------------------------------------------------ REST helpers
+    def _get(self, path: str, timeout: float = 3.0) -> Any:
+        r = self._http.get(f"{self.base}{path}", timeout=timeout)
+        r.raise_for_status()
+        return r.json()
+
+    def _post(self, path: str, timeout: float = 10.0, **kw: Any) -> Any:
+        r = self._http.post(f"{self.base}{path}", timeout=timeout, **kw)
+        r.raise_for_status()
+        return r.json() if r.content else None
+
+    def _set_msg(self, msg: str) -> None:
+        log.info(msg)
+        with self._lock:
+            self._state.message = msg
+
+    # ------------------------------------------------------------------ lifecycle
+    def start(self) -> None:
+        self._ensure_daemon_running()
+        self._resolve_conflicts()
+        self._connect()
+        self._stop_evt.clear()
+        for name, fn in (("control", self._control_loop), ("monitor", self._monitor_loop)):
+            t = threading.Thread(target=fn, name=f"reachy-{name}", daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def shutdown(self) -> None:
+        try:
+            if self._state.awake:
+                self.sleep()
+            elif self._state.motors == "enabled":
+                # Torque on but we never woke it: go straight to the sleep pose, then torque off.
+                self._safe_sleep_and_disable()
+        finally:
+            self._stop_evt.set()
+            for t in self._threads:
+                t.join(timeout=2.0)
+            self._threads.clear()
+            if self._mini is not None:
+                try:
+                    self._mini.__exit__(None, None, None)
+                except Exception:  # noqa: BLE001 - best effort teardown
+                    log.warning("error closing SDK connection", exc_info=True)
+                self._mini = None
+
+    def _ensure_daemon_running(self) -> None:
+        st = self._get("/api/daemon/status")
+        if st.get("state") != "running":
+            self._set_msg("starting robot daemon (no wake-up)")
+            self._post("/api/daemon/start?wake_up=false", timeout=30)
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                time.sleep(1.0)
+                if self._get("/api/daemon/status").get("state") == "running":
+                    break
+            else:
+                raise RuntimeError("robot daemon did not reach 'running'")
+
+    def _resolve_conflicts(self) -> None:
+        """Make sure no other app streams targets (e.g. the conversation app's breathing)."""
+        app = self._get("/api/apps/current-app-status")
+        if app is None:
+            with self._lock:
+                self._state.conflict = None
+            return
+        name = (app.get("info") or {}).get("name", "unknown app")
+        if self.cfg.stop_conflicting_apps:
+            self._set_msg(f"stopping conflicting app: {name}")
+            self._post("/api/apps/stop-current-app", timeout=20)
+            with self._lock:
+                self._state.conflict = None
+        else:
+            with self._lock:
+                self._state.conflict = name
+
+    def _connect(self) -> None:
+        kw = dict(host=self.cfg.host, connection_mode="network", timeout=20, automatic_body_yaw=False)
+        try:
+            self._mini = ReachyMini(media_backend="webrtc", **kw)
+            self._media_ok = True
+        except Exception as e:  # noqa: BLE001 - fall back to control without video
+            log.warning("WebRTC media unavailable (%s); continuing without video", e)
+            self._mini = ReachyMini(media_backend="no_media", **kw)
+            self._media_ok = False
+            self._set_msg("connected without video (GStreamer webrtc plugin missing?)")
+        self._mini.stop_head_tracking()
+        motors = self._get("/api/motors/status").get("mode", "unknown")
+        with self._lock:
+            self._state.connected = True
+            self._state.motors = motors if motors in ("enabled", "disabled") else "unknown"
+            # Torque may already be on (e.g. left by another client): treat as awake only
+            # after our own wake(); until then we never stream targets.
+            self._state.awake = False
+
+    # ------------------------------------------------------------------ pose reading
+    def _read_present(self) -> Pose:
+        assert self._mini is not None
+        body = math.degrees(self._mini.get_current_joint_positions()[0][0])
+        p = self._mini.get_current_head_pose()
+        _roll, pitch, yaw = Rotation.from_matrix(p[:3, :3]).as_euler("xyz", degrees=True)
+        return Pose(body_yaw_deg=body, head_yaw_deg=yaw - body, head_pitch_deg=pitch)
+
+    def _sdk_target(self, pose: Pose) -> tuple[np.ndarray, float]:
+        head = create_head_pose(yaw=pose.body_yaw_deg + pose.head_yaw_deg, pitch=pose.head_pitch_deg, degrees=True)
+        return head, math.radians(pose.body_yaw_deg)
+
+    # ------------------------------------------------------------------ sequences
+    def wake(self) -> None:
+        with self._lock:
+            if self._state.busy:
+                return
+            self._state.busy = True
+        try:
+            assert self._mini is not None
+            self._resolve_conflicts()
+            self._mini.stop_head_tracking()
+            self._mini.enable_motors()  # daemon pins targets to present pose: no snap
+            with self._lock:
+                self._state.motors = "enabled"
+            neutral = Pose()
+            head, body = self._sdk_target(neutral)
+            self._mini.goto_target(head=head, body_yaw=body, duration=WAKE_SECONDS)
+            self._limiter.reset(neutral)
+            with self._lock:
+                self._state.awake = True
+                self._state.target = neutral
+            self._set_msg("awake")
+        finally:
+            with self._lock:
+                self._state.busy = False
+
+    def sleep(self) -> None:
+        with self._lock:
+            if self._state.busy:
+                return
+            self._state.busy = True
+            self._state.awake = False  # control loop stops streaming
+        try:
+            if self._mini is not None:
+                try:
+                    head, body = self._sdk_target(Pose())
+                    self._mini.goto_target(head=head, body_yaw=body, duration=SLEEP_PREP_SECONDS)
+                except Exception:  # noqa: BLE001 - still go to sleep via REST below
+                    log.warning("could not centre before sleep", exc_info=True)
+            self._safe_sleep_and_disable()
+            self._limiter.reset(Pose())
+            self._set_msg("asleep")
+        finally:
+            with self._lock:
+                self._state.busy = False
+
+    def _safe_sleep_and_disable(self) -> None:
+        """Sleep pose FIRST, wait until finished, THEN torque off. Never the other way round."""
+        try:
+            self._post("/api/move/play/goto_sleep")
+            deadline = time.time() + SLEEP_WAIT_TIMEOUT
+            time.sleep(0.3)
+            while time.time() < deadline and self._get("/api/move/running"):
+                time.sleep(0.2)
+            time.sleep(0.5)
+        finally:
+            self._post("/api/motors/set_mode/disabled")
+            with self._lock:
+                self._state.motors = "disabled"
+
+    # ------------------------------------------------------------------ live aiming
+    def look(self, req: LookRequest) -> None:
+        if not self._accepting():
+            return
+        self._limiter.set_target(req)
+        with self._lock:
+            self._state.target = self._limiter.target()
+
+    def nudge(self, req: NudgeRequest) -> None:
+        if not self._accepting():
+            return
+        self._limiter.nudge(req)
+        with self._lock:
+            self._state.target = self._limiter.target()
+
+    def stop(self) -> None:
+        self._limiter.freeze()
+        with self._lock:
+            self._state.target = self._limiter.target()
+        self._set_msg("stopped")
+
+    def _accepting(self) -> bool:
+        with self._lock:
+            if self._state.busy:
+                self._state.message = "ignored: robot is busy"
+                return False
+            if not self._state.awake:
+                self._state.message = "ignored: robot is asleep"
+                return False
+            if self._state.conflict:
+                self._state.message = f"ignored: {self._state.conflict} controls the robot"
+                return False
+            return True
+
+    def _control_loop(self) -> None:
+        period = 1.0 / self.cfg.control_hz
+        last = time.perf_counter()
+        last_sent: Optional[Pose] = None
+        read_every = max(1, self.cfg.control_hz // 10)
+        i = 0
+        while not self._stop_evt.is_set():
+            now = time.perf_counter()
+            dt, last = now - last, now
+            try:
+                with self._lock:
+                    streaming = self._state.awake and not self._state.busy and not self._state.conflict
+                if streaming and self._mini is not None:
+                    pose = self._limiter.step(dt)
+                    if last_sent is None or pose != last_sent:
+                        head, body = self._sdk_target(pose)
+                        self._mini.set_target(head=head, body_yaw=body)
+                        last_sent = pose
+                else:
+                    last_sent = None
+                if i % read_every == 0 and self._mini is not None:
+                    present = self._read_present()
+                    with self._lock:
+                        self._state.present = present
+                        self._state.connected = True
+                        self._state.ts = time.time()
+            except Exception as e:  # noqa: BLE001 - keep the loop alive, report
+                with self._lock:
+                    self._state.connected = False
+                    self._state.message = f"robot connection problem: {e}"
+                time.sleep(0.5)
+            i += 1
+            time.sleep(max(0.0, period - (time.perf_counter() - now)))
+
+    def _monitor_loop(self) -> None:
+        """Slow REST polling: DOA, motor mode and app conflicts."""
+        n = 0
+        while not self._stop_evt.wait(0.5):
+            try:
+                d = self._get("/api/state/doa", timeout=2)
+                doa = Doa(angle_deg=math.degrees(d["angle"]), speech=bool(d["speech_detected"])) if d else None
+                with self._lock:
+                    self._state.doa = doa
+                if n % 4 == 0:
+                    mode = self._get("/api/motors/status", timeout=2).get("mode", "unknown")
+                    app = self._get("/api/apps/current-app-status", timeout=2)
+                    name = (app.get("info") or {}).get("name") if app else None
+                    with self._lock:
+                        self._state.motors = mode if mode in ("enabled", "disabled") else "unknown"
+                        if name and not self._state.conflict:
+                            # Another app grabbed the robot: stop streaming, freeze our target.
+                            self._state.conflict = name
+                            self._state.message = f"{name} started and controls the robot"
+                        elif not name and self._state.conflict:
+                            self._state.conflict = None
+                    if name:
+                        self._limiter.freeze()
+            except Exception:  # noqa: BLE001 - monitoring is best effort
+                log.debug("monitor poll failed", exc_info=True)
+            n += 1
+
+    # ------------------------------------------------------------------ accessors
+    def state(self) -> RobotState:
+        with self._lock:
+            return self._state.model_copy(deep=True)
+
+    def latest_frame(self) -> Optional[np.ndarray]:
+        if not self._media_ok or self._mini is None:
+            return None
+        try:
+            return self._mini.media.get_frame()
+        except Exception:  # noqa: BLE001
+            return None
