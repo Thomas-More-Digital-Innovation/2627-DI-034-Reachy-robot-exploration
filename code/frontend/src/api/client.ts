@@ -3,9 +3,26 @@ import type {
   LookRequest,
   NudgeRequest,
   RobotState,
+  VoiceCancelResponse,
+  VoicePttStartResponse,
+  VoicePttStopResponse,
+  VoiceResetResponse,
+  VoiceSayRequest,
+  VoiceSayResponse,
+  VoiceStateResponse,
 } from './types'
 
 export const MJPEG_STREAM_URL = '/api/video/mjpeg'
+
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
 
 async function extractErrorDetail(res: Response): Promise<string> {
   try {
@@ -44,7 +61,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const detail = await extractErrorDetail(res)
-    throw new Error(detail)
+    throw new ApiError(detail, res.status)
   }
 
   return (await res.json()) as T
@@ -82,4 +99,39 @@ export function nudgeRobot(request: NudgeRequest): Promise<RobotState> {
 
 export function stopRobot(): Promise<RobotState> {
   return apiRequest<RobotState>('/api/robot/stop', { method: 'POST' })
+}
+
+export function getVoiceState(): Promise<VoiceStateResponse> {
+  return apiRequest<VoiceStateResponse>('/api/voice/state', { method: 'GET' })
+}
+
+export function startVoicePtt(): Promise<VoicePttStartResponse> {
+  return apiRequest<VoicePttStartResponse>('/api/voice/ptt/start', {
+    method: 'POST',
+  })
+}
+
+export function stopVoicePtt(): Promise<VoicePttStopResponse> {
+  return apiRequest<VoicePttStopResponse>('/api/voice/ptt/stop', {
+    method: 'POST',
+  })
+}
+
+export function cancelVoice(): Promise<VoiceCancelResponse> {
+  return apiRequest<VoiceCancelResponse>('/api/voice/cancel', {
+    method: 'POST',
+  })
+}
+
+export function sayVoice(request: VoiceSayRequest): Promise<VoiceSayResponse> {
+  return apiRequest<VoiceSayResponse>('/api/voice/say', {
+    method: 'POST',
+    body: JSON.stringify(request),
+  })
+}
+
+export function resetVoice(): Promise<VoiceResetResponse> {
+  return apiRequest<VoiceResetResponse>('/api/voice/reset', {
+    method: 'POST',
+  })
 }

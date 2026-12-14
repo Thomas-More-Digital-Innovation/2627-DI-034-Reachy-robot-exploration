@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRobotState } from '../useRobotState'
-import type { RobotState } from '../types'
+import type { RobotState, StateWsMessage } from '../types'
 
 class MockWebSocket {
   static instances: MockWebSocket[] = []
@@ -136,5 +136,68 @@ describe('useRobotState', () => {
 
     unmount()
     expect(MockWebSocket.instances[2].closed).toBe(true)
+  })
+
+  it('dispatches voice messages to subscribers without disturbing robot state', () => {
+    const { result, unmount } = renderHook(() => useRobotState())
+    const received: StateWsMessage[] = []
+    const unsubscribe = result.current.subscribe((msg) => received.push(msg))
+
+    const ws = MockWebSocket.instances[0]
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'voice_ready' })
+      ws.emitMessage({ type: 'voice_state', state: 'listening' })
+      ws.emitMessage({
+        type: 'transcript',
+        turn_id: 't1',
+        role: 'user',
+        text: 'Hello',
+        final: true,
+      })
+      ws.emitMessage({
+        type: 'turn_metrics',
+        turn_id: 't1',
+        stt_ms: 210,
+        llm_first_token_ms: 500,
+        first_audio_ms: null,
+        total_ms: 1500,
+        llm_endpoint: 'http://10.0.0.2:11434/v1',
+      })
+      ws.emitMessage({ type: 'voice_error', message: 'Mic busy' })
+      ws.emitMessage({ type: 'unknown_type', foo: 'bar' })
+      ws.emitMessage('not json')
+    })
+
+    expect(result.current.state).toBeNull()
+    expect(received).toEqual([
+      { type: 'voice_ready' },
+      { type: 'voice_state', state: 'listening' },
+      {
+        type: 'transcript',
+        turn_id: 't1',
+        role: 'user',
+        text: 'Hello',
+        final: true,
+      },
+      {
+        type: 'turn_metrics',
+        turn_id: 't1',
+        stt_ms: 210,
+        llm_first_token_ms: 500,
+        first_audio_ms: null,
+        total_ms: 1500,
+        llm_endpoint: 'http://10.0.0.2:11434/v1',
+      },
+      { type: 'voice_error', message: 'Mic busy' },
+    ])
+
+    unsubscribe()
+    act(() => {
+      ws.emitMessage({ type: 'voice_state', state: 'idle' })
+    })
+    expect(received).toHaveLength(5)
+
+    unmount()
   })
 })
