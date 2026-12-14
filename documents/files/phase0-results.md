@@ -1,0 +1,46 @@
+# Phase 0: spike results
+
+Date: 2026-12-14. Branch `phase0-spike`. Laptop on the robot's hotspot (`reachy-mini-ap`), robot at `10.42.0.1`, daemon and SDK version 1.14.0. Probe scripts are in `code/spike/`.
+
+## Setup notes
+
+- **Python version:** use Python **3.12** (`uv python pin 3.12`). On 3.14 `reachy-mini` falls back to building `rustypot` from source, which fails with Debian's rustc 1.85.
+- **Media plugin:** the `webrtc` media backend needs the GStreamer **Rust webrtc plugin** (`webrtcsrc`). Debian 13 doesn't ship it, so build it with `code/scripts/build-gst-webrtc.sh` (Docker, gst-plugins-rs 0.14.5) and set `GST_PLUGIN_PATH=code/.gst-plugins`.
+- **Robot clock:** the robot's clock is wrong (it showed 2026-11-09). The hotspot has no time sync, so robot and laptop timestamps can't be compared.
+
+## Results
+
+| Item | Result |
+|---|---|
+| SDK control connection (WebSocket :8000) | ✅ 0.26 s |
+| REST round trip (`/api/state/full`) | 8.8 ms typical, 15.6 ms worst 5%, 24 ms max |
+| `set_target` streaming | ✅ 50 Hz sustained, about 0.1 ms per call |
+| Sound direction (`/api/state/doa`) | ✅ responds; the SDK's `media.get_DoA()` does not work remotely (it looks for a USB mic on the laptop) |
+| WebRTC media connection | ✅ 0.09 s, first frame after 1.6 s |
+| Camera | ✅ 1280×720, 30 fps |
+| Microphone | ✅ 16 kHz, 2 channels, 20 ms chunks (320 samples). Background level about −24 dBFS. |
+| Speaker (`push_audio_sample`) | ✅ beeps heard in the room. The hardware echo cancellation removes them from the mic, so the speaker-to-mic delay can't be measured that way. |
+| Command → reported head motion | about 130–220 ms *(noisy: measured while the conversation app was still running)* |
+| Command → visible on camera | about 200–420 ms *(same caveat; to measure again)* |
+| Slow `goto_target` yaw 10° (4 s, min-jerk) | ✅ 10.6° reached and held without drift *(with the conversation app stopped)* |
+
+## Key findings
+
+1. **Pollen's conversation app is set as the robot's startup app** (`/api/apps/startup-app`). When it runs it holds the robot lock and streams a breathing animation. That overrides every `set_target` and `goto_target`, so the head barely moved and shook.
+   - Our software must stop it (`POST /api/apps/stop-current-app`) or change the startup app.
+   - Our controller must be the **only** motion owner.
+2. **Safe motion rules:**
+   - **Never cut torque outside the sleep pose:** the head drops onto the body. Always go to sleep first, wait until `/api/move/running` is empty, then disable (`code/spike/safety.py`).
+   - Moves must be slow and smooth. No step targets; ramp everything (min-jerk / rate limits). The `wake_up()` animation includes a fast 0.2 s roll.
+   - Enabling the motors is safe: the daemon first sets every target to the present position.
+   - The daemon **ignores `set_target` while a move is running**, so don't mix `goto_target` and streaming.
+   - Losing the WebRTC session frees the lock, and the daemon then does an "idle reset" (sleep, then motors off) after 1.5 s.
+3. **Open issues:**
+   - One Stewart joint has a constant error of about 10–11° between target and present, even at rest. Find out which joint and whether it is calibration or mechanical.
+   - Returning to yaw 0° read 5° (and 2.6° after rising to neutral). Check whether this is settling time or a dead zone.
+   - Measure the video and control latency again with the app stopped.
+
+## Not done yet
+
+- Access to the 3090 Ti and V100 cluster: needs addresses and confirmation that they can be reached while the laptop is on the hotspot.
+- Speaker-to-mic acoustic delay: use an external sound source (e.g. a phone clap) instead of the robot's own speaker.
