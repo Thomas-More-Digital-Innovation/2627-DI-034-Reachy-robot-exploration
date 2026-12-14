@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import importlib
 import logging
+import os
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -14,23 +17,58 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from reachy_assistant import __version__
+from reachy_assistant.api.events import EventHub
 from reachy_assistant.api.routes import build_router
 from reachy_assistant.config import REPO_ROOT, Settings, load_settings
 from reachy_assistant.robot.fake import FakeRobotController
 from reachy_assistant.robot.types import RobotController
+from reachy_assistant.voice.fakes import FakeLLM, FakeSTT, FakeTTS
+from reachy_assistant.voice.pipeline import VoicePipeline
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(controller: RobotController, settings: Settings) -> FastAPI:
+def create_app(
+    controller: RobotController,
+    settings: Settings,
+    pipeline: VoicePipeline | None = None,
+    hub: EventHub | None = None,
+) -> FastAPI:
     """Create and configure the FastAPI application."""
+    effective_hub = hub if hub is not None else (pipeline.hub if pipeline is not None else None)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         controller.start()
+        if effective_hub is not None:
+            effective_hub.bind(asyncio.get_running_loop())
+
+        warmup_task: asyncio.Task[None] | None = None
+        if pipeline is not None:
+            warmup = getattr(pipeline.stt, "warmup", None)
+            if callable(warmup):
+
+                async def _run_warmup() -> None:
+                    try:
+                        await asyncio.to_thread(warmup)
+                        if effective_hub is not None:
+                            effective_hub.publish({"type": "voice_ready"})
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        logger.exception("STT warmup failed")
+
+                warmup_task = asyncio.create_task(_run_warmup())
+
         try:
             yield
         finally:
+            if warmup_task is not None and not warmup_task.done():
+                warmup_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await warmup_task
+            if pipeline is not None:
+                await pipeline.cancel()
             controller.shutdown()
 
     app = FastAPI(title="Reachy Assistant", version=__version__, lifespan=lifespan)
@@ -43,13 +81,61 @@ def create_app(controller: RobotController, settings: Settings) -> FastAPI:
         allow_headers=["*"],
     )
 
-    app.include_router(build_router(controller, settings.robot.limits.model_dump()))
+    app.include_router(
+        build_router(
+            controller,
+            settings.robot.limits.model_dump(),
+            pipeline=pipeline,
+            hub=effective_hub,
+        )
+    )
 
     frontend_dist = REPO_ROOT / "code" / "frontend" / "dist"
     if frontend_dist.is_dir():
         app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
 
     return app
+
+
+def _build_voice_pipeline(
+    controller: RobotController,
+    settings: Settings,
+    hub: EventHub,
+) -> VoicePipeline | None:
+    if os.environ.get("REACHY_FAKE_VOICE") == "1":
+        logger.info("Using fake voice engines (REACHY_FAKE_VOICE=1)")
+        return VoicePipeline(
+            controller=controller,
+            stt=FakeSTT(),
+            llm=FakeLLM(),
+            tts=FakeTTS(),
+            voice_cfg=settings.voice,
+            hub=hub,
+        )
+
+    try:
+        stt_mod = importlib.import_module("reachy_assistant.voice.stt")
+        llm_mod = importlib.import_module("reachy_assistant.voice.llm")
+        tts_mod = importlib.import_module("reachy_assistant.voice.tts")
+        stt = stt_mod.WhisperSTT(settings.voice.stt)
+        llm = llm_mod.ChatLLM(
+            settings.endpoints["llm"],
+            settings.endpoints.get("llm_fallback"),
+            settings.voice.llm,
+        )
+        tts = tts_mod.PiperTTS(settings.voice.tts)
+    except Exception as exc:
+        logger.error("Could not load voice engines (%s); running without voice routes.", exc)
+        return None
+
+    return VoicePipeline(
+        controller=controller,
+        stt=stt,
+        llm=llm,
+        tts=tts,
+        voice_cfg=settings.voice,
+        hub=hub,
+    )
 
 
 def main() -> None:
@@ -72,7 +158,9 @@ def main() -> None:
             )
             sys.exit(2)
 
-    app = create_app(controller, settings)
+    hub = EventHub()
+    pipeline = _build_voice_pipeline(controller, settings, hub)
+    app = create_app(controller, settings, pipeline=pipeline, hub=hub)
     # Open browser connections (state WebSocket, MJPEG) never close by themselves. Without a
     # timeout uvicorn waits forever and the lifespan shutdown (safe sleep, then motors off)
     # never runs. After 2 s the connections are cancelled and the controller shuts down safely.

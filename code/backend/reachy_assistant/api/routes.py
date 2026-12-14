@@ -12,9 +12,12 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from reachy_assistant import __version__
+from reachy_assistant.api.events import EventHub
 from reachy_assistant.robot.types import LookRequest, NudgeRequest, RobotController, RobotState
+from reachy_assistant.voice.pipeline import VoicePipeline
 
 MJPEG_MAX_FPS = 15.0
 MJPEG_MIN_INTERVAL = 1.0 / MJPEG_MAX_FPS
@@ -33,8 +36,17 @@ def _encode_jpeg(frame: np.ndarray) -> bytes:
     return encoded.tobytes()
 
 
-def build_router(controller: RobotController, limits: dict[str, Any] | None = None) -> APIRouter:
-    """Create the API router bound to a RobotController."""
+class SayRequest(BaseModel):
+    text: str
+
+
+def build_router(
+    controller: RobotController,
+    limits: dict[str, Any] | None = None,
+    pipeline: VoicePipeline | None = None,
+    hub: EventHub | None = None,
+) -> APIRouter:
+    """Create the API router bound to a RobotController and optional VoicePipeline."""
     router = APIRouter()
 
     @router.get("/api/health")
@@ -109,18 +121,67 @@ def build_router(controller: RobotController, limits: dict[str, Any] | None = No
         jpg = _encode_jpeg(frame)
         return Response(content=jpg, media_type="image/jpeg")
 
+    if pipeline is not None:
+
+        @router.post("/api/voice/ptt/start")
+        async def voice_ptt_start() -> dict[str, Any]:
+            await pipeline.ptt_start()
+            return {"state": pipeline.state}
+
+        @router.post("/api/voice/ptt/stop")
+        async def voice_ptt_stop() -> dict[str, Any]:
+            turn_id = await pipeline.ptt_stop()
+            return {"state": pipeline.state, "turn_id": turn_id}
+
+        @router.post("/api/voice/cancel")
+        async def voice_cancel() -> dict[str, Any]:
+            await pipeline.cancel()
+            return {"state": pipeline.state}
+
+        @router.post("/api/voice/say")
+        async def voice_say(req: SayRequest) -> dict[str, Any]:
+            await pipeline.say(req.text)
+            return {"state": pipeline.state}
+
+        @router.get("/api/voice/state")
+        def voice_state() -> dict[str, Any]:
+            return {"state": pipeline.state, "history": pipeline.history()}
+
+        @router.post("/api/voice/reset")
+        def voice_reset() -> dict[str, Any]:
+            pipeline.reset_history()
+            return {"state": pipeline.state, "history": pipeline.history()}
+
     @router.websocket("/ws/state")
     async def ws_state(websocket: WebSocket) -> None:
         await websocket.accept()
+        q = hub.subscribe() if hub is not None else None
         try:
+            next_state_at = 0.0
             while True:
-                payload = {
-                    "type": "robot_state",
-                    "state": controller.state().model_dump(mode="json"),
-                }
-                await websocket.send_json(payload)
-                await asyncio.sleep(0.1)
+                now = time.monotonic()
+                if now >= next_state_at:
+                    payload = {
+                        "type": "robot_state",
+                        "state": controller.state().model_dump(mode="json"),
+                    }
+                    await websocket.send_json(payload)
+                    next_state_at = time.monotonic() + 0.1
+
+                if q is None:
+                    await asyncio.sleep(0.1)
+                    continue
+
+                remaining = max(0.0, next_state_at - time.monotonic())
+                try:
+                    event = await asyncio.wait_for(q.get(), timeout=remaining)
+                except TimeoutError:
+                    continue
+                await websocket.send_json(event)
         except (WebSocketDisconnect, RuntimeError):
             return
+        finally:
+            if hub is not None and q is not None:
+                hub.unsubscribe(q)
 
     return router

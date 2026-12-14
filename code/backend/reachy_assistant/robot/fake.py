@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from typing import Literal
 
 import cv2
@@ -11,7 +12,7 @@ import numpy as np
 
 from reachy_assistant.config import RobotConfig
 from reachy_assistant.robot.motion import PoseLimiter
-from reachy_assistant.robot.types import LookRequest, NudgeRequest, RobotState
+from reachy_assistant.robot.types import AUDIO_IN_RATE, LookRequest, NudgeRequest, RobotState
 
 
 class FakeRobotController:
@@ -39,6 +40,15 @@ class FakeRobotController:
         self._awake = False
         self._busy = False
         self._message: str | None = None
+
+        # Simulated audio state (Phase 2).
+        self._audio_started = False
+        self._last_mic_ts = 0.0
+        self._injected_mic: deque[np.ndarray] = deque()
+        self._rng = np.random.default_rng(0)
+        self.played_audio: list[tuple[np.ndarray, int]] = []
+        self._playing_until = 0.0
+        self.stop_playback_calls = 0
 
         # Precompute a static BGR gradient background (640x360x3 uint8).
         x_grad = np.linspace(30, 180, self.FRAME_WIDTH, dtype=np.uint8)
@@ -79,6 +89,8 @@ class FakeRobotController:
             self._motors = "disabled"
             self._awake = False
             self._busy = False
+            self._audio_started = False
+            self._playing_until = 0.0
 
     def _control_loop(self) -> None:
         period = 1.0 / max(1, self._config.control_hz)
@@ -207,18 +219,53 @@ class FakeRobotController:
             self._limiter.freeze()
             self._message = "stopped"
 
-    # ---- audio stubs (Phase 2): silent mic, playback is discarded ----
+    # ---- audio (Phase 2): synthetic mic & simulated playback timing ----
+    _MIC_CHUNK_SECONDS = 0.02
+    _MIC_CHUNK_SAMPLES = int(AUDIO_IN_RATE * _MIC_CHUNK_SECONDS)  # 320 samples at 16 kHz
+
+    def inject_mic(self, pcm: np.ndarray) -> None:
+        """Feed specific float32 mono audio into the simulated mic queue for tests."""
+        arr = np.asarray(pcm, dtype=np.float32).reshape(-1)
+        with self._lock:
+            self._injected_mic.append(arr.copy())
+
     def audio_start(self) -> None:
-        return None
+        with self._lock:
+            if self._audio_started:
+                return
+            self._audio_started = True
+            self._last_mic_ts = time.monotonic()
 
     def audio_read(self) -> np.ndarray | None:
-        return None
+        with self._lock:
+            if not self._audio_started:
+                return None
+            if self._injected_mic:
+                return self._injected_mic.popleft()
+            now = time.monotonic()
+            elapsed = now - self._last_mic_ts
+            if elapsed < self._MIC_CHUNK_SECONDS:
+                return None
+            # Cap backlog so draining stale audio after idle finishes promptly.
+            if elapsed > 0.2:
+                self._last_mic_ts = now
+            else:
+                self._last_mic_ts += self._MIC_CHUNK_SECONDS
+            return self._rng.normal(0.0, 0.001, size=self._MIC_CHUNK_SAMPLES).astype(np.float32)
 
     def audio_play(self, pcm: np.ndarray, sample_rate: int) -> None:
-        return None
+        arr = np.asarray(pcm, dtype=np.float32).reshape(-1)
+        duration = len(arr) / float(sample_rate) if sample_rate > 0 else 0.0
+        with self._lock:
+            self.played_audio.append((arr.copy(), sample_rate))
+            now = time.monotonic()
+            self._playing_until = max(self._playing_until, now) + duration
 
     def audio_stop_playback(self) -> None:
-        return None
+        with self._lock:
+            self._playing_until = 0.0
+            self.stop_playback_calls += 1
 
     def audio_playing(self) -> bool:
-        return False
+        with self._lock:
+            return time.monotonic() < self._playing_until
