@@ -107,3 +107,42 @@ def test_pose_limiter_nudge_accumulates_and_clamps() -> None:
     limiter.reset(Pose(body_yaw_deg=5.0, head_yaw_deg=-2.0, head_pitch_deg=3.0))
     assert limiter.present() == Pose(body_yaw_deg=5.0, head_yaw_deg=-2.0, head_pitch_deg=3.0)
     assert limiter.target() == Pose(body_yaw_deg=5.0, head_yaw_deg=-2.0, head_pitch_deg=3.0)
+
+
+def _wide_config() -> RobotConfig:
+    """The real head range (config/robot.yaml), default head-down curve."""
+    cfg = _make_config()
+    cfg.limits = Limits(body_yaw_deg=(-90.0, 90.0), head_yaw_deg=(-45.0, 45.0), head_pitch_deg=(-30.0, 15.0))
+    return cfg
+
+
+def test_head_down_is_limited_when_turned_sideways() -> None:
+    """Sideways + down makes the head hit the body: pitch target is capped by head yaw."""
+    limiter = PoseLimiter(_wide_config())  # default curve: 15 deg down up to |yaw| 15, 0 from |yaw| 35
+    assert limiter.max_down(0.0) == 15.0
+    assert limiter.max_down(-25.0) == 7.5
+    assert limiter.max_down(45.0) == 0.0
+
+    limiter.set_target(LookRequest(head_yaw_deg=45.0, head_pitch_deg=15.0))
+    assert limiter.target().head_pitch_deg == 0.0
+
+    limiter.set_target(LookRequest(head_yaw_deg=-25.0, head_pitch_deg=15.0))
+    assert limiter.target().head_pitch_deg == 7.5
+
+    # nudging down while far sideways stays capped; looking up is always allowed
+    limiter.set_target(LookRequest(head_yaw_deg=40.0, head_pitch_deg=-10.0))
+    limiter.nudge(NudgeRequest(d_head_pitch_deg=30.0))
+    assert limiter.target().head_pitch_deg == 0.0
+    assert limiter.target().head_pitch_deg >= -10.0
+
+
+def test_moves_never_enter_the_forbidden_zone_midway() -> None:
+    """From 'straight ahead, looking down' to 'far sideways': no intermediate pose breaks the curve."""
+    limiter = PoseLimiter(_wide_config())
+    limiter.reset(Pose(head_yaw_deg=0.0, head_pitch_deg=15.0))
+    limiter.set_target(LookRequest(head_yaw_deg=45.0, head_pitch_deg=15.0))  # pitch gets capped to 0
+    for _ in range(500):
+        p = limiter.step(0.02)
+        assert p.head_pitch_deg <= limiter.max_down(p.head_yaw_deg) + 1e-9
+    assert limiter.present().head_yaw_deg == 45.0
+    assert limiter.present().head_pitch_deg == 0.0

@@ -16,6 +16,9 @@ class Limits(BaseModel):
     body_yaw_deg: tuple[float, float]
     head_yaw_deg: tuple[float, float]
     head_pitch_deg: tuple[float, float]
+    # Max look-DOWN pitch as a function of |head yaw| (points, linear in between, flat outside).
+    # Looking down while turned far sideways makes the head hit the body.
+    head_down_vs_yaw: list[tuple[float, float]] = [(15.0, 15.0), (35.0, 0.0)]
 
 
 class Speed(BaseModel):

@@ -116,6 +116,32 @@ class PoseLimiter:
             lo=config.limits.head_pitch_deg[0],
             hi=config.limits.head_pitch_deg[1],
         )
+        self._down_curve = sorted(config.limits.head_down_vs_yaw)
+
+    def max_down(self, head_yaw: float) -> float:
+        """Largest allowed look-down pitch (+ = down) at this head yaw."""
+        pts = self._down_curve
+        hi = self.head_pitch.hi
+        if not pts:
+            return hi
+        y = abs(head_yaw)
+        if y <= pts[0][0]:
+            lim = pts[0][1]
+        elif y >= pts[-1][0]:
+            lim = pts[-1][1]
+        else:
+            lim = pts[-1][1]
+            for (x0, v0), (x1, v1) in zip(pts, pts[1:], strict=False):
+                if x0 <= y <= x1:
+                    lim = v0 + (v1 - v0) * (y - x0) / (x1 - x0)
+                    break
+        return min(hi, lim)
+
+    def _couple_target(self) -> None:
+        """Sideways + down hits the body: lower the pitch target to what the yaw target allows."""
+        cap = self.max_down(self.head_yaw.target)
+        if self.head_pitch.target > cap:
+            self.head_pitch.target = cap
 
     def set_target(self, req: LookRequest) -> None:
         if req.body_yaw_deg is not None:
@@ -124,6 +150,7 @@ class PoseLimiter:
             self.head_yaw.set_target(req.head_yaw_deg)
         if req.head_pitch_deg is not None:
             self.head_pitch.set_target(req.head_pitch_deg)
+        self._couple_target()
 
     def nudge(self, req: NudgeRequest) -> None:
         if req.d_body_yaw_deg != 0.0:
@@ -132,13 +159,25 @@ class PoseLimiter:
             self.head_yaw.set_target(self.head_yaw.target + req.d_head_yaw_deg)
         if req.d_head_pitch_deg != 0.0:
             self.head_pitch.set_target(self.head_pitch.target + req.d_head_pitch_deg)
+        self._couple_target()
 
     def step(self, dt: float) -> Pose:
-        return Pose(
-            body_yaw_deg=self.body_yaw.step(dt),
-            head_yaw_deg=self.head_yaw.step(dt),
-            head_pitch_deg=self.head_pitch.step(dt),
-        )
+        body = self.body_yaw.step(dt)
+        pitch = self.head_pitch.step(dt)
+        # Mid-move safety: don't let the head turn further sideways than the CURRENT down pitch
+        # allows. Hold yaw (brake) until the pitch has come up far enough, then continue.
+        prev_yaw = self.head_yaw.value
+        yaw = self.head_yaw.step(dt)
+        if pitch > self.max_down(yaw) and abs(yaw) > abs(prev_yaw):
+            self.head_yaw.value = prev_yaw
+            self.head_yaw.velocity = 0.0
+            yaw = prev_yaw
+        # Backstop (should not trigger when targets are coupled): never exceed the curve.
+        cap = self.max_down(yaw)
+        if pitch > cap:
+            self.head_pitch.value = pitch = cap
+            self.head_pitch.velocity = min(self.head_pitch.velocity, 0.0)
+        return Pose(body_yaw_deg=body, head_yaw_deg=yaw, head_pitch_deg=pitch)
 
     def target(self) -> Pose:
         return Pose(

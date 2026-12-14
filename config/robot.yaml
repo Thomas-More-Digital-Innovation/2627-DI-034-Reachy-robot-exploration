@@ -4,6 +4,8 @@ limits:
   body_yaw_deg: [-90, 90]
   head_yaw_deg: [-45, 45]      # relative to body; hardware allows up to 65
   head_pitch_deg: [-30, 15]     # + = look DOWN; capped at 15 so the head can't hit the body
+  # max look-down vs |head yaw| (sideways + down hits the body): [yaw, max_down] points, linear between
+  head_down_vs_yaw: [[15, 15], [35, 0]]
 speed:
   body_deg_s: 90
   body_deg_s2: 360
