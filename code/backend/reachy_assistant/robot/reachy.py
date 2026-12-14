@@ -19,7 +19,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 import requests
@@ -59,8 +59,9 @@ class ReachyRobotController:
         self.base = f"http://{cfg.host}:8000"
         self._http = requests.Session()
         self._lock = threading.RLock()
-        self._mini: Optional[ReachyMini] = None
+        self._mini: ReachyMini | None = None
         self._limiter = PoseLimiter(cfg)
+        self._limiter_lock = threading.Lock()  # API threads + control loop share the limiter
         self._state = RobotState()
         self._stop_evt = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -170,7 +171,9 @@ class ReachyRobotController:
         return Pose(body_yaw_deg=body, head_yaw_deg=yaw - body, head_pitch_deg=pitch)
 
     def _sdk_target(self, pose: Pose) -> tuple[np.ndarray, float]:
-        head = create_head_pose(yaw=pose.body_yaw_deg + pose.head_yaw_deg, pitch=pose.head_pitch_deg, degrees=True)
+        head = create_head_pose(
+            yaw=pose.body_yaw_deg + pose.head_yaw_deg, pitch=pose.head_pitch_deg, degrees=True
+        )
         return head, math.radians(pose.body_yaw_deg)
 
     # ------------------------------------------------------------------ sequences
@@ -189,7 +192,8 @@ class ReachyRobotController:
             neutral = Pose()
             head, body = self._sdk_target(neutral)
             self._mini.goto_target(head=head, body_yaw=body, duration=WAKE_SECONDS)
-            self._limiter.reset(neutral)
+            with self._limiter_lock:
+                self._limiter.reset(neutral)
             with self._lock:
                 self._state.awake = True
                 self._state.target = neutral
@@ -212,7 +216,8 @@ class ReachyRobotController:
                 except Exception:  # noqa: BLE001 - still go to sleep via REST below
                     log.warning("could not centre before sleep", exc_info=True)
             self._safe_sleep_and_disable()
-            self._limiter.reset(Pose())
+            with self._limiter_lock:
+                self._limiter.reset(Pose())
             self._set_msg("asleep")
         finally:
             with self._lock:
@@ -236,21 +241,27 @@ class ReachyRobotController:
     def look(self, req: LookRequest) -> None:
         if not self._accepting():
             return
-        self._limiter.set_target(req)
+        with self._limiter_lock:
+            self._limiter.set_target(req)
+            target = self._limiter.target()
         with self._lock:
-            self._state.target = self._limiter.target()
+            self._state.target = target
 
     def nudge(self, req: NudgeRequest) -> None:
         if not self._accepting():
             return
-        self._limiter.nudge(req)
+        with self._limiter_lock:
+            self._limiter.nudge(req)
+            target = self._limiter.target()
         with self._lock:
-            self._state.target = self._limiter.target()
+            self._state.target = target
 
     def stop(self) -> None:
-        self._limiter.freeze()
+        with self._limiter_lock:
+            self._limiter.freeze()
+            target = self._limiter.target()
         with self._lock:
-            self._state.target = self._limiter.target()
+            self._state.target = target
         self._set_msg("stopped")
 
     def _accepting(self) -> bool:
@@ -269,7 +280,7 @@ class ReachyRobotController:
     def _control_loop(self) -> None:
         period = 1.0 / self.cfg.control_hz
         last = time.perf_counter()
-        last_sent: Optional[Pose] = None
+        last_sent: Pose | None = None
         read_every = max(1, self.cfg.control_hz // 10)
         i = 0
         while not self._stop_evt.is_set():
@@ -279,7 +290,8 @@ class ReachyRobotController:
                 with self._lock:
                     streaming = self._state.awake and not self._state.busy and not self._state.conflict
                 if streaming and self._mini is not None:
-                    pose = self._limiter.step(dt)
+                    with self._limiter_lock:
+                        pose = self._limiter.step(dt)
                     if last_sent is None or pose != last_sent:
                         head, body = self._sdk_target(pose)
                         self._mini.set_target(head=head, body_yaw=body)
@@ -306,7 +318,9 @@ class ReachyRobotController:
         while not self._stop_evt.wait(0.5):
             try:
                 d = self._get("/api/state/doa", timeout=2)
-                doa = Doa(angle_deg=math.degrees(d["angle"]), speech=bool(d["speech_detected"])) if d else None
+                doa = (
+                    Doa(angle_deg=math.degrees(d["angle"]), speech=bool(d["speech_detected"])) if d else None
+                )
                 with self._lock:
                     self._state.doa = doa
                 if n % 4 == 0:
@@ -322,7 +336,8 @@ class ReachyRobotController:
                         elif not name and self._state.conflict:
                             self._state.conflict = None
                     if name:
-                        self._limiter.freeze()
+                        with self._limiter_lock:
+                            self._limiter.freeze()
             except Exception:  # noqa: BLE001 - monitoring is best effort
                 log.debug("monitor poll failed", exc_info=True)
             n += 1
@@ -332,7 +347,7 @@ class ReachyRobotController:
         with self._lock:
             return self._state.model_copy(deep=True)
 
-    def latest_frame(self) -> Optional[np.ndarray]:
+    def latest_frame(self) -> np.ndarray | None:
         if not self._media_ok or self._mini is None:
             return None
         try:

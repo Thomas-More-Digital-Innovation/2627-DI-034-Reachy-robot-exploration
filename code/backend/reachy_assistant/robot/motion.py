@@ -155,9 +155,14 @@ class PoseLimiter:
         )
 
     def freeze(self) -> None:
+        """Stop as soon as possible WITHOUT a jerk: brake at max_acc to the stopping point.
+
+        Zeroing the velocity instantly would be a step in speed, which shakes the robot.
+        """
         for axis in (self.body_yaw, self.head_yaw, self.head_pitch):
-            axis.target = axis.value
-            axis.velocity = 0.0
+            v = axis.velocity
+            stop_dist = v * v / (2.0 * axis.max_acc) if axis.max_acc > 0 else 0.0
+            axis.target = axis._clamp(axis.value + math.copysign(stop_dist, v))
 
     def reset(self, pose: Pose) -> None:
         self.body_yaw.value = float(pose.body_yaw_deg)

@@ -69,24 +69,27 @@ def test_axis_limiter_clamps_targets() -> None:
     assert lim.target == -12.0
 
 
-def test_pose_limiter_freeze_stops_motion() -> None:
-    limiter = PoseLimiter(_make_config())
+def test_pose_limiter_freeze_brakes_smoothly() -> None:
+    """Stop must decelerate within max_acc (no velocity step) and then hold still."""
+    cfg = _make_config()
+    limiter = PoseLimiter(cfg)
     limiter.set_target(LookRequest(body_yaw_deg=60.0, head_yaw_deg=10.0, head_pitch_deg=-10.0))
-
     for _ in range(25):
         limiter.step(0.02)
-
-    mid_pose = limiter.present()
-    assert mid_pose.body_yaw_deg > 0.0
+    assert limiter.body_yaw.velocity > 0.0
 
     limiter.freeze()
-    assert limiter.target() == mid_pose
+    dt = 0.02
+    prev_v = limiter.body_yaw.velocity
+    for _ in range(500):
+        limiter.step(dt)
+        v = limiter.body_yaw.velocity
+        assert abs(v - prev_v) <= cfg.speed.body_deg_s2 * dt + 1e-9  # no jerk-like speed step
+        prev_v = v
+    settled = limiter.present()
     assert limiter.body_yaw.velocity == 0.0
-    assert limiter.head_yaw.velocity == 0.0
-    assert limiter.head_pitch.velocity == 0.0
-
-    after = limiter.step(0.02)
-    assert after == mid_pose
+    assert settled == limiter.target()
+    assert limiter.step(dt) == settled
 
 
 def test_pose_limiter_nudge_accumulates_and_clamps() -> None:

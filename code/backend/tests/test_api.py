@@ -97,16 +97,22 @@ def test_robot_lifecycle_and_controls() -> None:
         assert nudged["target"]["body_yaw_deg"] == 55.0
         assert nudged["target"]["head_pitch_deg"] == -3.0
 
-        # Stop freezes target at present pose, motors stay enabled
+        # Stop brakes smoothly to a halt (no velocity step), motors stay enabled
         r = client.post("/api/robot/stop")
         assert r.status_code == 200
         stopped = r.json()
         assert stopped["motors"] == "enabled"
-        assert stopped["target"]["body_yaw_deg"] == stopped["present"]["body_yaw_deg"]
-        frozen_yaw = stopped["present"]["body_yaw_deg"]
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            s = client.get("/api/robot/state").json()
+            if s["present"]["body_yaw_deg"] == s["target"]["body_yaw_deg"]:
+                break
+            time.sleep(0.02)
+        settled_yaw = s["present"]["body_yaw_deg"]
+        assert settled_yaw == s["target"]["body_yaw_deg"]
         time.sleep(0.08)
         after_stop = client.get("/api/robot/state").json()
-        assert after_stop["present"]["body_yaw_deg"] == frozen_yaw
+        assert after_stop["present"]["body_yaw_deg"] == settled_yaw
 
         # Snapshot JPEG
         snap = client.get("/api/video/snapshot.jpg")
