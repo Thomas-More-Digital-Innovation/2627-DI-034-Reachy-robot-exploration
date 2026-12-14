@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 import requests
+from scipy.signal import resample_poly
 
 # The SDK's WebRTC media backend needs the GStreamer Rust webrtc plugin, built by
 # code/scripts/build-gst-webrtc.sh into code/.gst-plugins. Must be set before GStreamer loads.
@@ -37,6 +38,7 @@ from scipy.spatial.transform import Rotation  # noqa: E402
 from reachy_assistant.config import RobotConfig  # noqa: E402
 from reachy_assistant.robot.motion import PoseLimiter  # noqa: E402
 from reachy_assistant.robot.types import (  # noqa: E402
+    AUDIO_IN_RATE,
     Doa,
     LookRequest,
     NudgeRequest,
@@ -70,6 +72,12 @@ class ReachyRobotController:
         # The body motor hunts (shakes) around its target when standing still. The body is a
         # turntable (no gravity load), so it is safe to switch ONLY its torque off when idle.
         self._body_relaxed = False
+        # audio (Phase 2)
+        self._audio_lock = threading.Lock()
+        self._audio_started = False
+        self._in_rate = AUDIO_IN_RATE
+        self._out_rate = 16000
+        self._playing_until = 0.0
 
     # ------------------------------------------------------------------ REST helpers
     def _get(self, path: str, timeout: float = 3.0) -> Any:
@@ -106,6 +114,7 @@ class ReachyRobotController:
                 # Torque on but we never woke it: go straight to the sleep pose, then torque off.
                 self._safe_sleep_and_disable()
         finally:
+            self._audio_shutdown()
             self._stop_evt.set()
             for t in self._threads:
                 t.join(timeout=2.0)
@@ -424,6 +433,83 @@ class ReachyRobotController:
             except Exception:  # noqa: BLE001 - monitoring is best effort
                 log.debug("monitor poll failed", exc_info=True)
             n += 1
+
+    # ------------------------------------------------------------------ audio
+    # Mic and speaker go through the SDK's WebRTC session (same one as the video). The robot's
+    # XMOS mic array does hardware echo cancellation, so it doesn't hear its own speech.
+    def _resample(self, pcm: np.ndarray, src: int, dst: int) -> np.ndarray:
+        if src == dst:
+            return pcm
+        g = math.gcd(src, dst)
+        return np.asarray(resample_poly(pcm, dst // g, src // g), dtype=np.float32)
+
+    def audio_start(self) -> None:
+        if not self._media_ok or self._mini is None:
+            return
+        with self._audio_lock:
+            if self._audio_started:
+                return
+            media = self._mini.media
+            media.start_recording()
+            media.start_playing()
+            self._in_rate = int(media.get_input_audio_samplerate() or AUDIO_IN_RATE)
+            self._out_rate = int(media.get_output_audio_samplerate() or 16000)
+            self._audio_started = True
+            log.info("audio started: mic %d Hz, speaker %d Hz", self._in_rate, self._out_rate)
+
+    def audio_read(self) -> np.ndarray | None:
+        if not self._audio_started or self._mini is None:
+            return None
+        try:
+            chunk = self._mini.media.get_audio_sample()
+        except Exception:  # noqa: BLE001
+            return None
+        if chunk is None or len(chunk) == 0:
+            return None
+        mono = chunk.mean(axis=1) if chunk.ndim == 2 else chunk
+        return self._resample(np.asarray(mono, dtype=np.float32), self._in_rate, AUDIO_IN_RATE)
+
+    def audio_play(self, pcm: np.ndarray, sample_rate: int) -> None:
+        if self._mini is None or not self._media_ok:
+            return
+        if not self._audio_started:
+            self.audio_start()
+        out = np.clip(self._resample(np.asarray(pcm, dtype=np.float32), sample_rate, self._out_rate), -1, 1)
+        self._mini.media.push_audio_sample(out)
+        dur = len(out) / self._out_rate
+        now = time.time()
+        with self._audio_lock:
+            # the daemon buffers ~0.3 s before the speaker; count it so "playing" lasts until heard
+            self._playing_until = max(now + 0.3, self._playing_until) + dur
+
+    def audio_stop_playback(self) -> None:
+        with self._audio_lock:
+            self._playing_until = 0.0
+        if self._mini is None or not self._media_ok:
+            return
+        client = getattr(self._mini.media, "audio", None)
+        try:
+            if client is not None and hasattr(client, "clear_player"):
+                client.clear_player()  # flush local send chain + daemon speaker queue
+            else:
+                self._mini.media.stop_playing()
+                self._mini.media.start_playing()
+        except Exception:  # noqa: BLE001
+            log.warning("could not flush speaker audio", exc_info=True)
+
+    def audio_playing(self) -> bool:
+        with self._audio_lock:
+            return time.time() < self._playing_until
+
+    def _audio_shutdown(self) -> None:
+        if not self._audio_started or self._mini is None:
+            return
+        try:
+            self._mini.media.stop_recording()
+            self._mini.media.stop_playing()
+        except Exception:  # noqa: BLE001
+            log.debug("audio shutdown failed", exc_info=True)
+        self._audio_started = False
 
     # ------------------------------------------------------------------ accessors
     def state(self) -> RobotState:
