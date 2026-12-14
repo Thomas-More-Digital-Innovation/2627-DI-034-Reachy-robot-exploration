@@ -20,6 +20,17 @@ dependencies = [
     "wordfreq>=3.1.1",
 ]
 
+[project.optional-dependencies]
+# XTTS-v2 voice cloning (CPML non-commercial license; set COQUI_TOS_AGREED=1).
+# Install with: uv sync --extra xtts
+# Note: chatterbox-tts cannot coexist with core deps (pins numpy<2, torch==2.6.0/cu124,
+# gradio->fastapi<0.165 vs reachy-mini/opencv/scipy/fastapi); run chatterbox in a separate venv.
+xtts = [
+    "coqui-tts[cuda,codec]>=0.28.0",
+    "six>=1.16.0",
+    "transformers>=5.0,<5.20",
+]
+
 [project.scripts]
 reachy-assistant = "reachy_assistant.api.app:main"
 
