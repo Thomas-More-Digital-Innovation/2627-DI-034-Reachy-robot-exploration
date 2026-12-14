@@ -1,7 +1,13 @@
 # English terms that must be SPOKEN in English inside Dutch sentences.
 # Matched case-insensitively on whole words; longer entries win ("pull request" before "pull").
-# Pure acronyms (API, SQL, DNS, ...) are left out on purpose: in Flanders they're usually
-# spelled out with Dutch letter names, which the Dutch voice already does.
+# On top of this list the splitter ALSO treats as English (see voice/bilingual.py):
+#   - acronyms: XML, JSON, API, HTML5 ... (except dutch_acronyms below)
+#   - tech tokens: CamelCase (getElementById), letters+digits (IPv6), dotted (Node.js)
+#   - words that are common in English but clearly rarer in Dutch (wordfreq), >= 4 letters
+# Anything in dutch_words is always spoken in Dutch.
+use_frequency: true
+dutch_acronyms: [BTW, VDAB, KU, KUL, VUB, UGENT, NMBS, VRT, NV, BV, VZW, EU, VS, NL, BE, GSM, PC, OK, ICT, IT, CVO, ASO, TSO, BSO, KMO]
+dutch_words: [Reachy, data, kind, list, made, hand, pure, even, ram]
 terms:
   # frameworks, languages, runtimes
   - React
@@ -66,6 +72,9 @@ terms:
   - virtual machine
   - virtual machines
   - hypervisor
+  - pod
+  - pods
+  - nodes
   - load balancer
   - firewall
   - router

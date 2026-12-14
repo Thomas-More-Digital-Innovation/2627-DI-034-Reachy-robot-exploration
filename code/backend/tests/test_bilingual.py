@@ -77,3 +77,22 @@ def test_bilingual_tts_all_dutch_uses_dutch_voice_untouched() -> None:
     nl, en = _Tone(22050, 0.2, 200), _Tone(22050, 0.8, 300)
     out = BilingualTTS(nl, en, G).synthesize("Goeiemorgen klas.")
     assert en.calls == [] and out.size == int(0.5 * 22050)
+
+
+def test_aggressive_detection_acronyms_tech_tokens_and_frequency() -> None:
+    g = Glossary([], dutch_acronyms=["BTW"], dutch_words=["Reachy"])
+    text = "Reachy zet XML om naar JSON met getElementById, IPv6 en Node.js, plus een framework en BTW."
+    en = [text[a:b] for a, b in g.spans(text)]
+    assert en == ["XML", "JSON", "getElementById", "IPv6", "Node.js", "framework"]
+
+
+def test_english_stem_of_dutch_compound_and_plural() -> None:
+    g = Glossary([], use_frequency=False)
+    text = "Open het JSON-bestand en lees de API's."
+    assert [text[a:b] for a, b in g.spans(text)] == ["JSON", "API"]
+
+
+def test_frequency_keeps_dutch_and_short_function_words_dutch() -> None:
+    g = Glossary([])
+    text = "Werkt dit overal hetzelfde of niet, en is de applicatie klaar?"
+    assert g.spans(text) == []

@@ -34,12 +34,36 @@ class Segment:
     text: str
 
 
-class Glossary:
-    """English terms, matched case-insensitively on whole words, longest first."""
+_WORD = re.compile(r"\.?[A-Za-z][\w.+#'-]*[\w+#]|[A-Za-z]")
+_ACRONYM = re.compile(r"^[A-Z]{2,6}[0-9]*$")  # XML, JSON, HTML5, CSS3
+_CAMEL = re.compile(r"[a-z][A-Z]")  # getElementById, JavaScript, iPhone
+_MIXED = re.compile(r"(?=.*[A-Za-z])(?=.*[0-9])")  # IPv6, ES6, OAuth2
+_DOTTED = re.compile(r"^\.?[A-Za-z]+(\.[A-Za-z0-9]+)+$")  # Node.js, index.html, .NET
 
-    def __init__(self, terms: Iterable[str]) -> None:
+
+class Glossary:
+    """Decides which words of a Dutch sentence are English.
+
+    English when (in this order):
+    1. listed in `terms` (multi-word terms win, longest first),
+    2. an acronym (XML, JSON, API) unless listed in `dutch_acronyms`,
+    3. a tech-style token: CamelCase, letters+digits (IPv6), dotted (Node.js),
+    4. word frequency: >= 4 letters, common in English and clearly rarer in Dutch (wordfreq).
+    Words in `dutch_words` are always Dutch.
+    """
+
+    def __init__(
+        self,
+        terms: Iterable[str],
+        dutch_acronyms: Iterable[str] = (),
+        dutch_words: Iterable[str] = (),
+        use_frequency: bool = True,
+    ) -> None:
         uniq = sorted({t.strip() for t in terms if t and t.strip()}, key=len, reverse=True)
         self.terms = uniq
+        self.dutch_acronyms = {a.strip().upper() for a in dutch_acronyms}
+        self.dutch_words = {w.strip().lower() for w in dutch_words}
+        self.use_frequency = use_frequency
         if uniq:
             alt = "|".join(re.escape(t) for t in uniq)
             # word boundaries that also work for terms like "Node.js" / ".NET" / "C#"
@@ -50,14 +74,56 @@ class Glossary:
     @classmethod
     def load(cls, path: Path) -> Glossary:
         if not path.exists():
-            log.warning("glossary %s not found; English terms will be spoken in Dutch", path)
+            log.warning("glossary %s not found; only heuristics decide English terms", path)
             return cls([])
         with path.open(encoding="utf-8") as fh:
             raw = yaml.safe_load(fh) or {}
-        return cls(raw.get("terms", []))
+        return cls(
+            raw.get("terms", []),
+            raw.get("dutch_acronyms", []),
+            raw.get("dutch_words", []),
+            bool(raw.get("use_frequency", True)),
+        )
 
-    def finditer(self, text: str) -> Iterable[re.Match[str]]:
-        return self._re.finditer(text) if self._re is not None else ()
+    def is_english_word(self, word: str) -> bool:
+        w = word.strip(".'-")
+        if not w or w.lower() in self.dutch_words:
+            return False
+        if _ACRONYM.match(w):
+            return w not in self.dutch_acronyms
+        if _CAMEL.search(w) or _MIXED.match(w) or _DOTTED.match(word):
+            return True
+        if self.use_frequency and len(w) >= 4 and w.isalpha():
+            from wordfreq import zipf_frequency
+
+            en, nl = zipf_frequency(w, "en"), zipf_frequency(w, "nl")
+            return en >= 3.0 and en - nl >= 0.8
+        return False
+
+    def spans(self, text: str) -> list[tuple[int, int]]:
+        """Sorted, non-overlapping (start, end) character spans that are English."""
+        found: list[tuple[int, int]] = []
+        if self._re is not None:
+            for m in self._re.finditer(text):
+                if m.group(0).lower() not in self.dutch_words:
+                    found.append((m.start(), m.end()))
+        taken = found[:]
+
+        def free(a: int, b: int) -> bool:
+            return all(b <= s or a >= e for s, e in taken)
+
+        for m in _WORD.finditer(text):
+            a, b = m.start(), m.end()
+            word = m.group(0)
+            # "API's", "JSON-bestand": only the English stem
+            stem = re.split(r"'|-(?=[a-z])", word)[0]
+            b = a + len(stem)
+            if free(a, b) and self.is_english_word(stem):
+                found.append((a, b))
+        return sorted(found)
+
+    def finditer(self, text: str) -> Iterable[tuple[int, int]]:
+        return self.spans(text)
 
 
 _ONLY_GLUE = re.compile(r"^[\s,;:]*$")
@@ -73,8 +139,9 @@ def split_languages(text: str, glossary: Glossary) -> list[Segment]:
     """
     segs: list[Segment] = []
     pos = 0
-    for m in glossary.finditer(text):
-        before = text[pos : m.start()]
+    for start, end in glossary.spans(text):
+        term = text[start:end]
+        before = text[pos:start]
         if before:
             if segs and segs[-1].lang == "en" and _ONLY_GLUE.match(before):
                 segs[-1] = Segment("en", segs[-1].text + before)
@@ -83,10 +150,10 @@ def split_languages(text: str, glossary: Glossary) -> list[Segment]:
             else:
                 segs.append(Segment("nl", before))
         if segs and segs[-1].lang == "en":
-            segs[-1] = Segment("en", segs[-1].text + m.group(0))
+            segs[-1] = Segment("en", segs[-1].text + term)
         else:
-            segs.append(Segment("en", m.group(0)))
-        pos = m.end()
+            segs.append(Segment("en", term))
+        pos = end
     if pos < len(text):
         rest = text[pos:]
         if segs and _NO_WORDS.match(rest):

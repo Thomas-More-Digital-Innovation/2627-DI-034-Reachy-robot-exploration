@@ -17,6 +17,7 @@ dependencies = [
     "requests>=2.34.2",
     "scipy>=1.18.1",
     "uvicorn[standard]>=0.56.0",
+    "wordfreq>=3.1.1",
 ]
 
 [project.scripts]
