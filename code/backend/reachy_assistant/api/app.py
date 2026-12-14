@@ -73,4 +73,7 @@ def main() -> None:
             sys.exit(2)
 
     app = create_app(controller, settings)
-    uvicorn.run(app, host="0.0.0.0", port=settings.port)
+    # Open browser connections (state WebSocket, MJPEG) never close by themselves. Without a
+    # timeout uvicorn waits forever and the lifespan shutdown (safe sleep, then motors off)
+    # never runs. After 2 s the connections are cancelled and the controller shuts down safely.
+    uvicorn.run(app, host="0.0.0.0", port=settings.port, timeout_graceful_shutdown=2)
