@@ -1,0 +1,159 @@
+# English terms that must be SPOKEN in English inside Dutch sentences.
+# Matched case-insensitively on whole words; longer entries win ("pull request" before "pull").
+# Pure acronyms (API, SQL, DNS, ...) are left out on purpose: in Flanders they're usually
+# spelled out with Dutch letter names, which the Dutch voice already does.
+terms:
+  # frameworks, languages, runtimes
+  - React
+  - React Native
+  - Vue
+  - Vue.js
+  - Angular
+  - Svelte
+  - Next.js
+  - Nuxt
+  - Node.js
+  - Node
+  - Deno
+  - JavaScript
+  - TypeScript
+  - Python
+  - Java
+  - Kotlin
+  - Swift
+  - Go
+  - Ruby
+  - Rails
+  - Django
+  - Flask
+  - FastAPI
+  - Laravel
+  - Spring Boot
+  - .NET
+  - Tailwind
+  - Bootstrap
+  - jQuery
+  - Vite
+  - webpack
+  - npm
+  - Express
+  # infrastructure, ops
+  - Docker
+  - Docker Compose
+  - Kubernetes
+  - Proxmox
+  - VMware
+  - VirtualBox
+  - Hyper-V
+  - Terraform
+  - Ansible
+  - Linux
+  - Ubuntu
+  - Debian
+  - Windows Server
+  - Active Directory
+  - PowerShell
+  - Bash
+  - Nginx
+  - Apache
+  - Cloudflare
+  - AWS
+  - Azure
+  - Google Cloud
+  - cloud
+  - container
+  - containers
+  - virtual machine
+  - virtual machines
+  - hypervisor
+  - load balancer
+  - firewall
+  - router
+  - switch
+  - server
+  - servers
+  - backup
+  - snapshot
+  - snapshots
+  - storage
+  - network
+  # git & workflow
+  - Git
+  - GitHub
+  - GitLab
+  - pull request
+  - merge request
+  - commit
+  - commits
+  - branch
+  - branches
+  - merge
+  - push
+  - pull
+  - rebase
+  - repository
+  - repo
+  - deploy
+  - deployment
+  - pipeline
+  - build
+  - release
+  - feature
+  - bug
+  - bugs
+  - debug
+  - debugger
+  - issue
+  - review
+  - code review
+  # web & software concepts
+  - frontend
+  - backend
+  - full stack
+  - framework
+  - library
+  - component
+  - components
+  - props
+  - state
+  - hook
+  - hooks
+  - endpoint
+  - endpoints
+  - database
+  - query
+  - framework
+  - class
+  - array
+  - string
+  - boolean
+  - callback
+  - promise
+  - async
+  - await
+  - runtime
+  - compiler
+  - browser
+  - website
+  - web app
+  - app
+  - login
+  - password
+  - cookie
+  - cookies
+  - token
+  - cache
+  - router
+  - package
+  - dependency
+  - dependencies
+  - open source
+  - software
+  - hardware
+  - Visual Studio Code
+  - VS Code
+  - PostgreSQL
+  - MySQL
+  - MongoDB
+  - Redis
+  - SQLite

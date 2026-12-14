@@ -54,6 +54,9 @@ class STTConfig(BaseModel):
 class TTSConfig(BaseModel):
     engine: Literal["piper"] = "piper"
     voice: str = "nl_BE-nathalie-medium"
+    # English voice for glossary terms inside Dutch speech; "" = speak everything in Dutch
+    voice_en: str = "en_US-amy-medium"
+    glossary: str = "glossary.yaml"  # relative to the config dir
 
 
 class LLMGenConfig(BaseModel):
@@ -75,6 +78,7 @@ class VoiceConfig(BaseModel):
 
 
 class Settings(BaseModel):
+    config_dir: Path = REPO_ROOT / "config"
     robot: RobotConfig
     endpoints: dict[str, Endpoint]
     voice: VoiceConfig = VoiceConfig()
@@ -110,6 +114,7 @@ def load_settings(config_dir: Path | None = None) -> Settings:
     port = int(port_env) if port_env else 8100
 
     return Settings(
+        config_dir=resolved_dir,
         robot=robot,
         endpoints=endpoints,
         voice=VoiceConfig.model_validate(voice_raw),

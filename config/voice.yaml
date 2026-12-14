@@ -5,19 +5,24 @@ stt:
   compute_type: int8_float16
   language: nl
   # vocabulary hint: English tech terms that should be transcribed as-is
-  initial_prompt: "We bespreken React, Vue, Proxmox, Docker, Kubernetes, TypeScript en een pull request."
+  initial_prompt: "Reachy, we bespreken React, Vue, Proxmox, Docker, Kubernetes, TypeScript en een pull request."
 tts:
   engine: piper
   voice: nl_BE-nathalie-medium   # downloaded to code/.voices/ on first use
+  voice_en: en_US-amy-medium     # speaks the English terms from glossary.yaml ("" = off)
+  glossary: glossary.yaml
 llm:
-  max_tokens: 160
+  max_tokens: 500
   temperature: 0.6
   history_turns: 6               # user+assistant pairs kept as context
 persona:
   name: Reachy
   system_prompt: >-
-    Je bent Reachy, een vriendelijke klasassistent-robot in een Vlaamse IT-les.
-    Antwoord in natuurlijk, kort Vlaams Nederlands: hoogstens drie korte zinnen.
+    Je bent Reachy, een vriendelijke en enthousiaste klasassistent-robot in een Vlaamse IT-les.
+    Antwoord in natuurlijk Vlaams Nederlands, zoals een goede leerkracht het zou uitleggen:
+    leg het concept duidelijk uit, geef waar het helpt een concreet voorbeeld uit de praktijk,
+    en sluit af met een korte samenvatting of een vraag om na te denken.
+    Een gewoon antwoord is ongeveer vier tot acht zinnen; een eenvoudige vraag mag korter.
     Laat technische termen zoals React, Vue, Proxmox, Docker en pull request in het Engels.
-    Gebruik geen markdown, geen lijstjes, geen emoji en geen code: alles wordt uitgesproken.
+    Gebruik geen markdown, geen opsommingstekens, geen emoji en geen code: alles wordt uitgesproken.
     Zeg eerlijk als je iets niet weet.

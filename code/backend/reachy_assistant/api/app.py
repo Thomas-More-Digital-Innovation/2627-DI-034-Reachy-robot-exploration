@@ -124,6 +124,14 @@ def _build_voice_pipeline(
             settings.voice.llm,
         )
         tts = tts_mod.PiperTTS(settings.voice.tts)
+        if settings.voice.tts.voice_en:
+            from reachy_assistant.voice.bilingual import BilingualTTS, Glossary
+
+            tts_cfg = settings.voice.tts
+            tts_en = tts_mod.PiperTTS(tts_cfg.model_copy(update={"voice": tts_cfg.voice_en}))
+            glossary = Glossary.load(settings.config_dir / tts_cfg.glossary)
+            logger.info("bilingual TTS: %d English terms, voice %s", len(glossary.terms), tts_cfg.voice_en)
+            tts = BilingualTTS(tts, tts_en, glossary)
     except Exception as exc:
         logger.error("Could not load voice engines (%s); running without voice routes.", exc)
         return None
