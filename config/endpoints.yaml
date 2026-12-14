@@ -6,3 +6,8 @@ llm_fallback:
   url: http://10.19.10.231:11434
   api_style: ollama
   model: qwen3.8:27b
+# semantic nl/en tagging per sentence (fast: ~0.3 s on the 3090 Ti; V100 needs ~1 s)
+tagger:
+  url: http://10.19.10.231:11434
+  api_style: ollama
+  model: qwen3.8:27b

@@ -8,6 +8,7 @@ import importlib
 import logging
 import os
 import sys
+import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -131,7 +132,13 @@ def _build_voice_pipeline(
             tts_en = tts_mod.PiperTTS(tts_cfg.model_copy(update={"voice": tts_cfg.voice_en}))
             glossary = Glossary.load(settings.config_dir / tts_cfg.glossary)
             logger.info("bilingual TTS: %d English terms, voice %s", len(glossary.terms), tts_cfg.voice_en)
-            tts = BilingualTTS(tts, tts_en, glossary)
+            tagger = None
+            if tts_cfg.semantic_tagger and "tagger" in settings.endpoints:
+                from reachy_assistant.voice.tagger import SemanticTagger
+
+                tagger = SemanticTagger(settings.endpoints["tagger"], timeout_s=tts_cfg.tagger_timeout_s)
+                threading.Thread(target=tagger.warmup, name="tagger-warmup", daemon=True).start()
+            tts = BilingualTTS(tts, tts_en, glossary, tagger)
     except Exception as exc:
         logger.error("Could not load voice engines (%s); running without voice routes.", exc)
         return None

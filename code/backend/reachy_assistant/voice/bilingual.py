@@ -15,7 +15,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 import numpy as np
 import yaml
@@ -130,8 +130,31 @@ _ONLY_GLUE = re.compile(r"^[\s,;:]*$")
 _NO_WORDS = re.compile(r"^[^\w]*$")  # only punctuation/space: never a segment of its own
 
 
-def split_languages(text: str, glossary: Glossary) -> list[Segment]:
+def phrase_spans(
+    text: str, phrases: Iterable[str], glossary: Glossary | None = None
+) -> list[tuple[int, int]]:
+    """Locate the tagger's English phrases in the sentence (in order, whole words, any case)."""
+    found: list[tuple[int, int]] = []
+    pos = 0
+    dutch = glossary.dutch_words if glossary is not None else set()
+    for ph in phrases:
+        if ph.lower() in dutch:
+            continue
+        m = re.compile(rf"(?<![\w]){re.escape(ph)}(?![\w])", re.IGNORECASE).search(text, pos)
+        if m is None:  # not in order (repeat / reordered): search from the start, avoid overlaps
+            m = re.compile(rf"(?<![\w]){re.escape(ph)}(?![\w])", re.IGNORECASE).search(text)
+            if m is None or any(not (m.end() <= a or m.start() >= b) for a, b in found):
+                continue
+        found.append((m.start(), m.end()))
+        pos = m.end()
+    return sorted(found)
+
+
+def split_languages(text: str, glossary: Glossary, phrases: list[str] | None = None) -> list[Segment]:
     """Cut a sentence into nl/en segments.
+
+    `phrases` (from the semantic tagger) decides what is English; without it the rule-based
+    glossary/heuristics decide (fallback).
 
     Joiners between two English terms ("React en Vue" stays 3 segments, but "React, Vue" with
     only punctuation between becomes one English segment). Punctuation and spaces stay with the
@@ -139,7 +162,8 @@ def split_languages(text: str, glossary: Glossary) -> list[Segment]:
     """
     segs: list[Segment] = []
     pos = 0
-    for start, end in glossary.spans(text):
+    spans = phrase_spans(text, phrases, glossary) if phrases is not None else glossary.spans(text)
+    for start, end in spans:
         term = text[start:end]
         before = text[pos:start]
         if before:
@@ -209,17 +233,25 @@ def _join(parts: list[np.ndarray], sr: int, fade_s: float = 0.015) -> np.ndarray
     return out
 
 
+class PhraseTagger(Protocol):
+    def tag(self, sentence: str) -> list[str] | None: ...
+
+
 class BilingualTTS:
     """TTSEngine that speaks glossary terms with an English voice inside Dutch speech."""
 
-    def __init__(self, nl: TTSEngine, en: TTSEngine, glossary: Glossary) -> None:
+    def __init__(
+        self, nl: TTSEngine, en: TTSEngine, glossary: Glossary, tagger: PhraseTagger | None = None
+    ) -> None:
         self.nl = nl
         self.en = en
         self.glossary = glossary
+        self.tagger = tagger
         self.sample_rate: int = nl.sample_rate
 
     def synthesize(self, text: str) -> np.ndarray:
-        segs = split_languages(text, self.glossary)
+        phrases = self.tagger.tag(text) if self.tagger is not None else None  # None -> rule-based
+        segs = split_languages(text, self.glossary, phrases)
         if all(s.lang == "nl" for s in segs):
             return self.nl.synthesize(text)
         sr = self.sample_rate

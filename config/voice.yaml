@@ -10,7 +10,9 @@ tts:
   engine: piper
   voice: nl_BE-nathalie-medium   # downloaded to code/.voices/ on first use
   voice_en: en_US-amy-medium     # speaks the English terms from glossary.yaml ("" = off)
-  glossary: glossary.yaml
+  glossary: glossary.yaml        # rule-based fallback + dutch_words overrides
+  semantic_tagger: true          # LLM decides nl/en per sentence (endpoint "tagger"); rules if it is too slow
+  tagger_timeout_s: 0.8
 llm:
   max_tokens: 500
   temperature: 0.6

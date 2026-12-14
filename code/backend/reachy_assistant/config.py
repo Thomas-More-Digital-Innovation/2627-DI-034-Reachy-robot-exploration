@@ -57,6 +57,9 @@ class TTSConfig(BaseModel):
     # English voice for glossary terms inside Dutch speech; "" = speak everything in Dutch
     voice_en: str = "en_US-amy-medium"
     glossary: str = "glossary.yaml"  # relative to the config dir
+    # semantic nl/en decision by an LLM (endpoint "tagger" in endpoints.yaml); rules are the fallback
+    semantic_tagger: bool = True
+    tagger_timeout_s: float = 0.8
 
 
 class LLMGenConfig(BaseModel):
