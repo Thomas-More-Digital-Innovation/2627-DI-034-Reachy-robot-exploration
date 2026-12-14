@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import bisect
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -71,6 +72,8 @@ class FollowController:
         self._pitch_pid = PIDAxis(kp=self.cfg.gain, output_limit=10)
         self._pid_ts: float | None = None
         self._pid_track: int | None = None
+        self._roll_filtered: float | None = None
+        self._roll_ts: float | None = None
 
     # ---------------------------------------------------------------- pose history
     def start(self) -> None:
@@ -119,6 +122,7 @@ class FollowController:
             body_yaw_deg=lerp(p0.body_yaw_deg, p1.body_yaw_deg),
             head_yaw_deg=lerp(p0.head_yaw_deg, p1.head_yaw_deg),
             head_pitch_deg=lerp(p0.head_pitch_deg, p1.head_pitch_deg),
+            head_roll_deg=lerp(p0.head_roll_deg, p1.head_roll_deg),
         )
 
     # ---------------------------------------------------------------- following
@@ -132,6 +136,14 @@ class FollowController:
         seen_from = self.pose_at(target.frame_ts - self.cfg.video_latency_s)
         if seen_from is None:
             return None
+        # Undo the camera's roll before using horizontal/vertical position errors.
+        r = math.radians(seen_from.head_roll_deg)
+        y, p = math.radians(d_yaw), math.radians(d_pitch)
+        forward, left, up = math.cos(p) * math.cos(y), math.cos(p) * math.sin(y), -math.sin(p)
+        rotated_left = math.cos(r) * left - math.sin(r) * up
+        rotated_up = math.sin(r) * left + math.cos(r) * up
+        d_yaw = math.degrees(math.atan2(rotated_left, forward))
+        d_pitch = math.degrees(math.atan2(-rotated_up, math.hypot(forward, rotated_left)))
         current_yaw = state.present.body_yaw_deg + state.present.head_yaw_deg
         # First reconstruct the person's direction at capture time, THEN compare it
         # with where the robot points now. Applying gain to the old image error can
@@ -145,8 +157,11 @@ class FollowController:
         self._pid_ts = now
         yaw = self._yaw_pid.step(error_yaw, dt, deadband=self.cfg.deadband_deg)
         pitch = self._pitch_pid.step(error_pitch, dt, deadband=self.cfg.deadband_deg)
+        desired_roll = self._mirror_roll(target, seen_from, now)
         if (
             yaw == pitch == 0
+            and abs(desired_roll - state.target.head_roll_deg) < 0.5
+            and (desired_roll != 0 or state.target.head_roll_deg == 0)
             and not force
             and all(
                 abs(getattr(state.target, axis) - value) < self.cfg.min_change_deg
@@ -162,7 +177,10 @@ class FollowController:
         # present body angle here made both motors add the same correction.
         head = world_aim - body
         req = LookRequest(
-            body_yaw_deg=body, head_yaw_deg=head, head_pitch_deg=state.present.head_pitch_deg + pitch
+            body_yaw_deg=body,
+            head_yaw_deg=head,
+            head_pitch_deg=state.present.head_pitch_deg + pitch,
+            head_roll_deg=desired_roll,
         )
         if self._limits is not None:
             for axis in ("body_yaw_deg", "head_yaw_deg", "head_pitch_deg"):
@@ -171,6 +189,23 @@ class FollowController:
                 if value < lo or value > hi:
                     self._reset_pid()
         return req
+
+    def _mirror_roll(self, target: Target, capture_pose: Pose, now: float) -> float:
+        # Camera rotation makes even an upright face appear tilted. Adding its roll
+        # at capture time reconstructs the face tilt instead of feeding our own
+        # movement back into the next command.
+        desired = 0.0 if target.image_roll_deg is None else target.image_roll_deg + capture_pose.head_roll_deg
+        if abs(desired) < 2.0:
+            desired = 0.0
+        lo, hi = self._limits.head_roll_deg if self._limits is not None else (-10.0, 10.0)
+        desired = max(lo, min(hi, desired))
+        dt = 1 / 30 if self._roll_ts is None else max(0.0, min(now - self._roll_ts, 0.2))
+        previous = self._roll_filtered or 0.0
+        self._roll_filtered = previous + dt / (0.15 + dt) * (desired - previous)
+        if desired == 0 and abs(self._roll_filtered) < 0.25:
+            self._roll_filtered = 0.0
+        self._roll_ts = now
+        return self._roll_filtered
 
     def _reset_pid(self) -> None:
         self._yaw_pid.reset()
@@ -256,6 +291,9 @@ class FollowController:
             or state.busy
         ):
             self._reset_sentry(stop=True)
+            if state.awake and not state.busy and state.target.head_roll_deg != 0:
+                self.controller.look(LookRequest(head_roll_deg=0.0))
+            self._roll_filtered = self._roll_ts = None
             self._last_sent = None
             self._reset_pid()
             return
@@ -270,11 +308,13 @@ class FollowController:
                 return
             reacquired = self._scan_goal is not None
             self._reset_sentry()
-            if reacquired:
+            if reacquired or self._pid_track != target.track_id:
+                self._roll_filtered = self._roll_ts = None
                 self._last_sent = None
             req = self.plan(target, status.frame_size, now, force=reacquired)
         elif status.state in ("lost", "searching"):
             self._reset_pid()
+            self._roll_filtered = self._roll_ts = None
             req = self._sentry(now, state.present)
         else:
             self._reset_sentry(stop=True)
@@ -282,9 +322,14 @@ class FollowController:
         if req is None:
             return
         last = self._last_sent
-        if last is not None and all(
-            abs((getattr(req, f) or 0.0) - (getattr(last, f) or 0.0)) < self.cfg.min_change_deg
-            for f in ("body_yaw_deg", "head_yaw_deg", "head_pitch_deg")
+        neutral_roll = req.head_roll_deg == 0 and last is not None and last.head_roll_deg not in (0, None)
+        if (
+            last is not None
+            and not neutral_roll
+            and all(
+                abs((getattr(req, f) or 0.0) - (getattr(last, f) or 0.0)) < self.cfg.min_change_deg
+                for f in ("body_yaw_deg", "head_yaw_deg", "head_pitch_deg", "head_roll_deg")
+            )
         ):
             return
         self.controller.look(req)

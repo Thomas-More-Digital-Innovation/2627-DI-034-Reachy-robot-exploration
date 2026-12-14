@@ -7,6 +7,7 @@ from collections import Counter, deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
+from reachy_assistant.vision.camera import eye_line_roll
 from reachy_assistant.vision.types import FaceDet, FaceView, FollowMode, Target, TrackState, VisionStatus
 
 
@@ -274,8 +275,7 @@ class FaceTracker:
         self._last_target_name = None
         self._last_target_similarity = None
 
-    @staticmethod
-    def _make_target(track: _Track) -> Target:
+    def _make_target(self, track: _Track) -> Target:
         x, y, w, h = track.box
         return Target(
             u=x + 0.5 * w,
@@ -283,6 +283,7 @@ class FaceTracker:
             frame_ts=track.last_seen,
             track_id=track.track_id,
             name=track.identity,
+            image_roll_deg=eye_line_roll(track.det.landmarks, *(self._frame_size or (1280, 720))),
         )
 
     def _lock_on(self, track: _Track) -> None:

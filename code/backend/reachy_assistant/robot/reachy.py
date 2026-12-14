@@ -210,12 +210,15 @@ class ReachyRobotController:
         assert self._mini is not None
         body = math.degrees(self._mini.get_current_joint_positions()[0][0])
         p = self._mini.get_current_head_pose()
-        _roll, pitch, yaw = Rotation.from_matrix(p[:3, :3]).as_euler("xyz", degrees=True)
-        return Pose(body_yaw_deg=body, head_yaw_deg=yaw - body, head_pitch_deg=pitch)
+        roll, pitch, yaw = Rotation.from_matrix(p[:3, :3]).as_euler("xyz", degrees=True)
+        return Pose(body_yaw_deg=body, head_yaw_deg=yaw - body, head_pitch_deg=pitch, head_roll_deg=roll)
 
     def _sdk_target(self, pose: Pose) -> tuple[np.ndarray, float]:
         head = create_head_pose(
-            yaw=pose.body_yaw_deg + pose.head_yaw_deg, pitch=pose.head_pitch_deg, degrees=True
+            yaw=pose.body_yaw_deg + pose.head_yaw_deg,
+            pitch=pose.head_pitch_deg,
+            roll=pose.head_roll_deg,
+            degrees=True,
         )
         return head, math.radians(pose.body_yaw_deg)
 

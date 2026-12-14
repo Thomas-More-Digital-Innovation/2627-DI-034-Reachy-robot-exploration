@@ -44,6 +44,7 @@ class Target(BaseModel):
     frame_ts: float  # time.time() when the frame was grabbed
     track_id: int
     name: str | None = None
+    image_roll_deg: float | None = None  # eye-line tilt relative to the camera
 
 
 class VisionStatus(BaseModel):

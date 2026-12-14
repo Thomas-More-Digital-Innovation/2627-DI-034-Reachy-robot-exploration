@@ -25,3 +25,27 @@ def test_half_resolution_preserves_viewing_angles() -> None:
         half = pixel_to_angles(u / 2, v / 2, 640, 360)
         assert abs(full[0] - half[0]) < 1e-6
         assert abs(full[1] - half[1]) < 1e-6
+
+
+def test_eye_tilt_removes_lens_distortion_and_ignores_eye_order() -> None:
+    import math
+
+    import cv2
+    import numpy as np
+
+    from reachy_assistant.vision.camera import _D, eye_line_roll
+
+    for angle in (-25, 0, 25):
+        a = math.radians(angle)
+        center = np.array([0.3, -0.1, 1.0])
+        offset = np.array([0.07 * math.cos(a), 0.07 * math.sin(a), 0])
+        points, _ = cv2.projectPoints(
+            np.array([center - offset, center + offset]), np.zeros(3), np.zeros(3), intrinsics(640, 360), _D
+        )
+        eyes = points.reshape(-1).tolist()
+        for ordered in (eyes, eyes[2:] + eyes[:2]):
+            tilt = eye_line_roll(ordered + [0.0] * 6, 640, 360)
+            assert tilt is not None and abs(tilt - angle) < 0.05
+    assert eye_line_roll([], 640, 360) is None
+    assert eye_line_roll([0.0] * 10, 640, 360) is None
+    assert eye_line_roll([float("nan")] * 10, 640, 360) is None

@@ -271,3 +271,48 @@ def test_sentry_repeats_despite_joint_position_dead_zone(monkeypatch) -> None:
     assert len(endpoints) >= 6
     assert min(pitches) <= -12
     assert fc._scan_goal is not None
+
+
+def test_roll_only_motion_is_sent_when_gaze_is_centered(monkeypatch) -> None:
+    ctrl = StubController()
+    fc = _fc(ctrl)
+    fc.record_pose(100.0, Pose())
+    t, st = _locked(CX, CY, 100.3)
+    t.image_roll_deg = 20
+    fc.on_target(t, st)
+    assert len(ctrl.looks) == 1
+    assert 0 < (ctrl.looks[-1].head_roll_deg or 0) <= 10
+    ctrl._state.target.head_roll_deg = 5
+    fc.on_target(None, VisionStatus(mode="off", state="idle"))
+    assert ctrl.looks[-1].head_roll_deg == 0
+
+
+def test_tilt_compensates_camera_rotation_and_returns_upright() -> None:
+    from reachy_assistant.config import load_settings
+    from reachy_assistant.robot.motion import PoseLimiter
+
+    cfg = load_settings().robot
+    ctrl = StubController()
+    fc = FollowController(ctrl, limits=cfg.limits)
+    limiter = PoseLimiter(cfg)
+    history = [(100.0, Pose())]
+    rolls = []
+    for i in range(400):
+        now = 100.0 + i * 0.02
+        pose = limiter.step(0.02)
+        ctrl._state.present = pose
+        fc.record_pose(now, pose)
+        history.append((now, pose))
+        if i % 2 == 0:
+            captured = next(p for ts, p in reversed(history) if ts <= max(100.0, now - 0.25))
+            human_roll = 20 if i < 150 else 0
+            t, _ = _locked(CX, CY, now)
+            t.image_roll_deg = human_roll - captured.head_roll_deg
+            req = fc.plan(t, FRAME, now)
+            if req is not None:
+                limiter.set_target(req)
+                ctrl._state.target = limiter.target()
+        rolls.append(pose.head_roll_deg)
+    assert max(rolls) <= 10.001
+    assert rolls[149] > 9
+    assert abs(rolls[-1]) < 0.1

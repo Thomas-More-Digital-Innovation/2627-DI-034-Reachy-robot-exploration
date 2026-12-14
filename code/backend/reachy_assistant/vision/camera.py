@@ -60,3 +60,17 @@ def pixel_to_angles(u: float, v: float, width: int = 1280, height: int = 720) ->
     yaw = -math.degrees(math.atan(x))
     pitch = math.degrees(math.atan2(y, math.hypot(1.0, x)))
     return yaw, pitch
+
+
+def eye_line_roll(landmarks: list[float], width: int, height: int) -> float | None:
+    """Eye-line angle in the image; positive clockwise. Reject missing/tiny detections."""
+    if len(landmarks) != 10 or not np.isfinite(landmarks).all():
+        return None
+    eyes = np.asarray(landmarks[:4], dtype=np.float64).reshape(2, 1, 2)
+    if np.linalg.norm(eyes[1] - eyes[0]) < 8:
+        return None
+    points = cv2.undistortPoints(eyes, intrinsics(width, height), _D).reshape(2, 2)
+    left, right = sorted(points, key=lambda p: p[0])
+    dx, dy = right - left
+    angle = math.degrees(math.atan2(float(dy), float(dx)))
+    return angle if abs(angle) <= 50 else None

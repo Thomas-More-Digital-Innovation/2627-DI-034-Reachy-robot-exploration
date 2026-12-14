@@ -162,7 +162,9 @@ class FakeRobotController:
         time.sleep(self._wake_seconds)
 
         with self._lock:
-            self._limiter.set_target(LookRequest(body_yaw_deg=0.0, head_yaw_deg=0.0, head_pitch_deg=0.0))
+            self._limiter.set_target(
+                LookRequest(body_yaw_deg=0.0, head_yaw_deg=0.0, head_pitch_deg=0.0, head_roll_deg=0.0)
+            )
             self._awake = True
             self._motors = "enabled"
             self._busy = False
@@ -176,7 +178,9 @@ class FakeRobotController:
             self._busy = True
             self._awake = False
             self._message = "going to sleep"
-            self._limiter.set_target(LookRequest(body_yaw_deg=0.0, head_yaw_deg=0.0, head_pitch_deg=0.0))
+            self._limiter.set_target(
+                LookRequest(body_yaw_deg=0.0, head_yaw_deg=0.0, head_pitch_deg=0.0, head_roll_deg=0.0)
+            )
 
         time.sleep(self._sleep_seconds)
 
