@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import requests
 from scipy.signal import resample_poly
@@ -568,8 +569,13 @@ class ReachyRobotController:
             try:
                 frame = self._mini.media.get_frame()
                 if frame is not None:
+                    received_ts = time.time()
+                    width = self.cfg.video_width
+                    if width > 0 and frame.shape[1] > width:
+                        height = max(1, round(frame.shape[0] * width / frame.shape[1]))
+                        frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
                     with self._lock:
-                        self._frame, self._frame_received_ts = frame, time.time()
+                        self._frame, self._frame_received_ts = frame, received_ts
                 else:
                     self._stop_evt.wait(0.005)
             except Exception:

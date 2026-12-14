@@ -22,7 +22,7 @@ from reachy_assistant.vision.worker import EnrollmentInProgressError, VisionWork
 from reachy_assistant.voice import reference
 from reachy_assistant.voice.pipeline import VoicePipeline
 
-MJPEG_MAX_FPS = 15.0
+MJPEG_MAX_FPS = 30.0
 MJPEG_MIN_INTERVAL = 1.0 / MJPEG_MAX_FPS
 MAX_VIDEO_WIDTH = 960
 JPEG_QUALITY = 75

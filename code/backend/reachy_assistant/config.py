@@ -34,6 +34,7 @@ class RobotConfig(BaseModel):
     limits: Limits
     speed: Speed
     control_hz: int
+    video_width: int = 640  # maximum cached frame width; 0 preserves native size (client-side only)
     body_relax_after_s: float = 1.0  # 0 = never relax the body motor
 
 

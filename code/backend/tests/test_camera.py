@@ -17,3 +17,11 @@ def test_signs_follow_robot_convention() -> None:
 def test_angles_are_plausible_for_a_wide_lens() -> None:
     yaw_edge, _ = pixel_to_angles(0, 370)
     assert 40 < yaw_edge < 80  # roughly half of a ~100-150 deg wide-angle field of view
+
+
+def test_half_resolution_preserves_viewing_angles() -> None:
+    for u, v in ((200, 300), (640, 360), (1080, 650)):
+        full = pixel_to_angles(u, v, 1280, 720)
+        half = pixel_to_angles(u / 2, v / 2, 640, 360)
+        assert abs(full[0] - half[0]) < 1e-6
+        assert abs(full[1] - half[1]) < 1e-6

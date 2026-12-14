@@ -60,7 +60,7 @@ class VisionWorker:
         gallery: GalleryProtocol,
         hub: EventHub | None = None,
         on_target: Callable[[Target | None, VisionStatus], None] | None = None,
-        fps: float = 30.0,
+        fps: float = 60.0,  # poll faster than capture; only distinct frames are processed
         *,
         tracker: FaceTracker | None = None,
         enroller_factory: Callable[[FaceEngine], EnrollerProtocol] | None = None,
