@@ -42,6 +42,7 @@ class FollowConfig:
     max_frame_age_s: float = 0.5
     sentry_delay_s: float = 0.6  # allow brief occlusions before starting a scan
     sentry_dwell_s: float = 0.5
+    sentry_settle_timeout_s: float = 1.5
     sentry_speed_deg_s: float = 25.0
 
 
@@ -64,6 +65,7 @@ class FollowController:
         self._scan_command: Pose | None = None
         self._scan_index = 0
         self._scan_arrived: float | None = None
+        self._scan_settle_since: float | None = None
         self._scan_last_t = 0.0
         self._yaw_pid = PIDAxis(kp=self.cfg.gain)
         self._pitch_pid = PIDAxis(kp=self.cfg.gain, output_limit=10)
@@ -183,6 +185,7 @@ class FollowController:
         self._scan_goal = None
         self._scan_command = None
         self._scan_arrived = None
+        self._scan_settle_since = None
 
     def _sentry_waypoint(self, index: int) -> Pose:
         # Sweep both sides at eye level, then a little higher. The combined body/head
@@ -208,15 +211,27 @@ class FollowController:
             self._scan_last_t = now
             self._last_sent = None
         goal = self._scan_goal
-        if all(abs(getattr(present, axis) - value) < 3 for axis, value in goal.model_dump().items()):
-            if self._scan_arrived is None:
-                self._scan_arrived = now
-            if now - self._scan_arrived >= self.cfg.sentry_dwell_s:
+        command = self._scan_command or present
+        command_arrived = all(
+            abs(getattr(command, axis) - value) < 0.01 for axis, value in goal.model_dump().items()
+        )
+        arrived = all(abs(getattr(present, axis) - value) < 3 for axis, value in goal.model_dump().items())
+        if command_arrived:
+            if self._scan_settle_since is None:
+                self._scan_settle_since = now
+            if arrived:
+                if self._scan_arrived is None:
+                    self._scan_arrived = now
+            else:
+                self._scan_arrived = None
+            settled = self._scan_arrived is not None and now - self._scan_arrived >= self.cfg.sentry_dwell_s
+            timed_out = now - self._scan_settle_since >= self.cfg.sentry_settle_timeout_s
+            if settled or timed_out:
+                # Real joints can stop several degrees short because of hysteresis.
+                # Once the ramp is complete, never wait forever for exact arrival.
                 self._scan_index = (self._scan_index + 1) % 4
                 goal = self._scan_goal = self._sentry_waypoint(self._scan_index)
-                self._scan_arrived = None
-        else:
-            self._scan_arrived = None
+                self._scan_arrived = self._scan_settle_since = None
         # Advance a slow moving target; the normal motor limiter still controls
         # acceleration and clamps all axes, including the head/body collision envelope.
         step = self.cfg.sentry_speed_deg_s * max(0.0, min(now - self._scan_last_t, 0.2))

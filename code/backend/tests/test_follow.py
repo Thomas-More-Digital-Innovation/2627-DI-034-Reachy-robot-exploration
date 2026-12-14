@@ -240,3 +240,34 @@ def test_stale_observation_brakes_instead_of_correcting(monkeypatch) -> None:
     fc.on_target(*_locked(CX - 200, CY, 99.0))
     assert not ctrl.looks and ctrl.stops == 1
     assert fc._pid_ts is None
+
+
+def test_sentry_repeats_despite_joint_position_dead_zone(monkeypatch) -> None:
+    ctrl = StubController()
+    fc = _fc(ctrl, sentry_delay_s=0)
+    status = VisionStatus(mode="teacher", state="searching")
+    body_targets = []
+    pitches = []
+    for i in range(700):
+        now = 100.0 + i / 10
+        monkeypatch.setattr("reachy_assistant.vision.follow.time.time", lambda now=now: now)
+        fc.on_target(None, status)
+        req = ctrl.looks[-1]
+        # Simulate the real head stopping 5 degrees from its target: the old
+        # arrival-only logic would remain at the first endpoint forever.
+        ctrl._state.present = Pose(
+            body_yaw_deg=req.body_yaw_deg or 0,
+            head_yaw_deg=(req.head_yaw_deg or 0) - 5,
+            head_pitch_deg=(req.head_pitch_deg or 0) - 5,
+        )
+        body_targets.append(req.body_yaw_deg or 0)
+        pitches.append(req.head_pitch_deg or 0)
+    # Count completed left/right endpoints; floating point may land exactly at zero.
+    endpoints = []
+    for body in body_targets:
+        side = 1 if body >= 89 else -1 if body <= -89 else 0
+        if side and (not endpoints or endpoints[-1] != side):
+            endpoints.append(side)
+    assert len(endpoints) >= 6
+    assert min(pitches) <= -12
+    assert fc._scan_goal is not None
