@@ -3,15 +3,13 @@ stop_conflicting_apps: true
 limits:
   body_yaw_deg: [-90, 90]
   head_yaw_deg: [-45, 45]      # relative to body; hardware allows up to 65
-  head_pitch_deg: [-30, 30]     # hardware allows +-40
+  head_pitch_deg: [-30, 15]     # + = look DOWN; capped at 15 so the head can't hit the body
 speed:
   body_deg_s: 90
-  body_deg_s2: 240
+  body_deg_s2: 360
   head_deg_s: 60
   head_deg_s2: 240
 control_hz: 50
-# low-pass on the limiter output: smooths acceleration changes (less shake), adds ~this much lag
-smoothing_s: 0.08
 # switch ONLY the body motor off after this long without motion (stops it hunting/shaking);
 # it is re-enabled at its present angle before the next move. 0 = disabled.
 body_relax_after_s: 1.0
