@@ -5,8 +5,8 @@ limits:
   head_yaw_deg: [-12, 12]
   head_pitch_deg: [-15, 15]
 speed:
-  body_deg_s: 10
-  body_deg_s2: 15
-  head_deg_s: 6
-  head_deg_s2: 10
+  body_deg_s: 20
+  body_deg_s2: 40
+  head_deg_s: 12
+  head_deg_s2: 24
 control_hz: 50

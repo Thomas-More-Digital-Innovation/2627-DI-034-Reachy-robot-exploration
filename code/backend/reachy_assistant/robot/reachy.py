@@ -295,13 +295,20 @@ class ReachyRobotController:
 
     def _control_loop(self) -> None:
         period = 1.0 / self.cfg.control_hz
+        # A late iteration must not make the target jump: the limiter advances at most this much
+        # per tick, so a hiccup slows the motion down a little instead of producing a jerk.
+        max_dt = 2.0 * period
         last = time.perf_counter()
+        next_tick = last
         last_sent: Pose | None = None
         read_every = max(1, self.cfg.control_hz // 10)
         i = 0
+        # timing stats, logged every 10 s while streaming
+        stats_t0, n_ticks, worst_dt, worst_send, late = time.perf_counter(), 0, 0.0, 0.0, 0
         while not self._stop_evt.is_set():
             now = time.perf_counter()
-            dt, last = now - last, now
+            raw_dt, last = now - last, now
+            dt = min(raw_dt, max_dt)
             try:
                 with self._lock:
                     streaming = self._state.awake and not self._state.busy and not self._state.conflict
@@ -310,8 +317,22 @@ class ReachyRobotController:
                         pose = self._limiter.step(dt)
                     if last_sent is None or pose != last_sent:
                         head, body = self._sdk_target(pose)
+                        t_send = time.perf_counter()
                         self._mini.set_target(head=head, body_yaw=body)
+                        worst_send = max(worst_send, time.perf_counter() - t_send)
                         last_sent = pose
+                    n_ticks += 1
+                    worst_dt = max(worst_dt, raw_dt)
+                    late += raw_dt > 1.5 * period
+                    if now - stats_t0 > 10.0:
+                        log.info(
+                            "control loop: %.1f Hz, worst dt %.0f ms, late ticks %d, worst send %.1f ms",
+                            n_ticks / (now - stats_t0),
+                            worst_dt * 1e3,
+                            late,
+                            worst_send * 1e3,
+                        )
+                        stats_t0, n_ticks, worst_dt, worst_send, late = now, 0, 0.0, 0.0, 0
                 else:
                     last_sent = None
                 if i % read_every == 0 and self._mini is not None:
@@ -326,7 +347,13 @@ class ReachyRobotController:
                     self._state.message = f"robot connection problem: {e}"
                 time.sleep(0.5)
             i += 1
-            time.sleep(max(0.0, period - (time.perf_counter() - now)))
+            # fixed-rate schedule (no drift); if we fell far behind, resync instead of bursting
+            next_tick += period
+            delay = next_tick - time.perf_counter()
+            if delay < -period:
+                next_tick = time.perf_counter()
+                delay = 0.0
+            time.sleep(max(0.0, delay))
 
     def _monitor_loop(self) -> None:
         """Slow REST polling: DOA, motor mode and app conflicts."""
