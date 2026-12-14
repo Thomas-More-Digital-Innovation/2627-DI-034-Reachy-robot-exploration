@@ -269,3 +269,13 @@ class FakeRobotController:
     def audio_playing(self) -> bool:
         with self._lock:
             return time.monotonic() < self._playing_until
+
+    # ---- speaker volume ----
+    _volume: int = 80
+
+    def get_volume(self) -> int | None:
+        return self._volume
+
+    def set_volume(self, volume: int) -> int | None:
+        self._volume = max(0, min(100, int(volume)))
+        return self._volume

@@ -1,4 +1,5 @@
 import { type FormEvent, type PointerEvent, useEffect, useRef, useState } from 'react'
+import { VolumeSlider } from './VolumeSlider'
 import type { TurnMetrics, VoiceState } from '../api/types'
 import type { StateWsSubscribe } from '../api/useRobotState'
 import { useVoice } from '../api/useVoice'
@@ -289,6 +290,8 @@ export function VoicePanel({ subscribe }: VoicePanelProps) {
               })
             )}
           </div>
+
+          <VolumeSlider />
 
           <form className="voice-say-form" onSubmit={handleSaySubmit}>
             <input

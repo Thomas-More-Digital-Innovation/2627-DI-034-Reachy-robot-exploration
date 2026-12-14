@@ -511,6 +511,21 @@ class ReachyRobotController:
             log.debug("audio shutdown failed", exc_info=True)
         self._audio_started = False
 
+    # ------------------------------------------------------------------ speaker volume
+    def get_volume(self) -> int | None:
+        try:
+            return int(self._get("/api/volume/current")["volume"])
+        except Exception:  # noqa: BLE001
+            return None
+
+    def set_volume(self, volume: int) -> int | None:
+        v = max(0, min(100, int(volume)))
+        try:
+            return int(self._post("/api/volume/set", json={"volume": v})["volume"])
+        except Exception:  # noqa: BLE001
+            log.warning("could not set volume", exc_info=True)
+            return None
+
     # ------------------------------------------------------------------ accessors
     def state(self) -> RobotState:
         with self._lock:

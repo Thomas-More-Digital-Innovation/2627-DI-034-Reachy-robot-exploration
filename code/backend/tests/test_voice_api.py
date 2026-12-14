@@ -163,3 +163,18 @@ def test_app_without_pipeline_omits_voice_routes() -> None:
     with TestClient(app) as client:
         assert client.get("/api/voice/state").status_code == 404
         assert client.get("/api/health").status_code == 200
+
+
+def test_speaker_volume_get_and_set() -> None:
+    from fastapi.testclient import TestClient
+
+    from reachy_assistant.api.app import create_app
+    from reachy_assistant.config import load_settings
+    from reachy_assistant.robot.fake import FakeRobotController
+
+    settings = load_settings()
+    with TestClient(create_app(FakeRobotController(settings.robot), settings)) as client:
+        assert client.get("/api/robot/volume").json() == {"volume": 80}
+        assert client.post("/api/robot/volume", json={"volume": 35}).json() == {"volume": 35}
+        assert client.get("/api/robot/volume").json() == {"volume": 35}
+        assert client.post("/api/robot/volume", json={"volume": 150}).status_code == 422

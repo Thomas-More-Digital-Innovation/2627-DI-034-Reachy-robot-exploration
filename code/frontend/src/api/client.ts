@@ -135,3 +135,19 @@ export function resetVoice(): Promise<VoiceResetResponse> {
     method: 'POST',
   })
 }
+
+export interface VolumeResponse {
+  volume: number | null
+}
+
+export function getVolume(): Promise<VolumeResponse> {
+  return apiRequest<VolumeResponse>('/api/robot/volume')
+}
+
+export function setVolume(volume: number): Promise<VolumeResponse> {
+  return apiRequest<VolumeResponse>('/api/robot/volume', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ volume }),
+  })
+}

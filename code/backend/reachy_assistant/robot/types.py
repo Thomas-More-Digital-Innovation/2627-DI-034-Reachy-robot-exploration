@@ -75,6 +75,8 @@ class RobotController(Protocol):
     def audio_play(self, pcm: np.ndarray, sample_rate: int) -> None: ...
     def audio_stop_playback(self) -> None: ...  # barge-in: drop everything queued/playing now
     def audio_playing(self) -> bool: ...  # True while queued audio is still being played (estimate)
+    def get_volume(self) -> int | None: ...  # speaker volume 0-100, None if unknown
+    def set_volume(self, volume: int) -> int | None: ...  # returns the volume actually set
 
 
 AUDIO_IN_RATE = 16000

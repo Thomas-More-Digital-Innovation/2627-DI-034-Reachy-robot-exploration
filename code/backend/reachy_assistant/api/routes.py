@@ -12,7 +12,7 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from reachy_assistant import __version__
 from reachy_assistant.api.events import EventHub
@@ -40,6 +40,10 @@ class SayRequest(BaseModel):
     text: str
 
 
+class VolumeRequest(BaseModel):
+    volume: int = Field(ge=0, le=100)
+
+
 def build_router(
     controller: RobotController,
     limits: dict[str, Any] | None = None,
@@ -61,6 +65,14 @@ def build_router(
     def robot_limits() -> dict[str, Any]:
         """Allowed ranges in degrees, e.g. {"head_yaw_deg": [-45, 45]}; the GUI sizes its sliders."""
         return limits or {}
+
+    @router.get("/api/robot/volume")
+    def robot_volume() -> dict[str, Any]:
+        return {"volume": controller.get_volume()}
+
+    @router.post("/api/robot/volume")
+    def robot_set_volume(req: VolumeRequest) -> dict[str, Any]:
+        return {"volume": controller.set_volume(req.volume)}
 
     @router.get("/api/robot/state", response_model=RobotState)
     def robot_state() -> RobotState:
