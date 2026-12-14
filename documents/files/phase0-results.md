@@ -57,11 +57,12 @@ Date: 2026-12-14. Branch `phase0-spike`. Laptop on the robot's hotspot (`reachy-
 | Server | Endpoint | Reachable | Ollama | Models |
 |---|---|---|---|---|
 | RTX 3090 Ti | `http://10.19.10.231:11434` (via ethernet) | ✅ 9 ms | 0.35.1 | `qwen3.8:27b` (Q4_K_M, 17.7 GB, already loaded), `bge-m3`, `glm-5.3:cloud`. Shared with the IMODAR project. |
-| V100 cluster | `http://172.16.41.11:11434` (**VPN only**) | ✅ 16 ms | **0.14.2 (old)** | `llama3.1:70b`, `llama3.2-vision:90b`, `llama3`, `llama3.2`, `mistral:7b-instruct`, `mistral-lora`. No Qwen; nothing loaded. |
+| V100 cluster, LLM (our part) | `http://172.16.41.11:11438`, OpenAI-style API (**VPN only**) | ✅ 14 ms | llama.cpp server | `qwen3.8:27b` (Q4_K_M, 27.3B, context 16384) |
+| V100 cluster, Ollama (our part) | `http://172.16.41.11:11435` (VPN only) | ❌ no answer (8 s timeout) | – | – |
 
 Notes:
 - The laptop reaches both servers over ethernet/VPN while Wi-Fi stays on the robot's hotspot.
-- The V100 Ollama is too old for current models (Qwen3.5/3.8). To use it for the main LLM it needs an Ollama upgrade, or a llama.cpp server.
+- Our part of the V100 cluster is `LLM_URL=http://172.16.41.11:11438` with `LLM_API_STYLE=openai` (llama.cpp, `/v1/...`) and `OLLAMA_URL=http://172.16.41.11:11435` (down at test time). Port 11434 on the cluster is someone else's Ollama: don't use it.
 - The RTX already serves `qwen3.8:27b`, a good main-LLM candidate. It is shared with IMODAR, so watch VRAM: the 27B model plus STT/TTS may not fit together in 24 GB.
 
 ## Not done yet
