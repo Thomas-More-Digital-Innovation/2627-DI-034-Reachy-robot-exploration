@@ -60,7 +60,7 @@ class VisionWorker:
         gallery: GalleryProtocol,
         hub: EventHub | None = None,
         on_target: Callable[[Target | None, VisionStatus], None] | None = None,
-        fps: float = 12.0,
+        fps: float = 30.0,
         *,
         tracker: FaceTracker | None = None,
         enroller_factory: Callable[[FaceEngine], EnrollerProtocol] | None = None,
@@ -270,7 +270,11 @@ class VisionWorker:
                 self._maybe_publish_status(done_status, time.monotonic())
             return
 
-        frame = self._controller.latest_frame()
+        read_sample = getattr(self._controller, "latest_frame_sample", None)
+        if callable(read_sample):
+            frame, frame_ts = read_sample()
+        else:
+            frame, frame_ts = self._controller.latest_frame(), time.time()
         is_new_frame = frame is not None and frame is not self._last_frame
 
         if enroller is not None and enroll_name is not None:
@@ -280,7 +284,7 @@ class VisionWorker:
                 self._last_frame = frame
                 frame_size = (int(frame.shape[1]), int(frame.shape[0]))
                 fps_val = self._record_fps(mono_now)
-                hint = enroller.add_frame(frame, ts)
+                hint = enroller.add_frame(frame, frame_ts)
             else:
                 fps_val = self._measured_fps
 
@@ -312,6 +316,7 @@ class VisionWorker:
         if not is_new_frame or frame is None:
             return
 
+        ts = frame_ts
         self._last_frame = frame
         fps_val = self._record_fps(mono_now)
         frame_size = (int(frame.shape[1]), int(frame.shape[0]))
@@ -339,6 +344,12 @@ class VisionWorker:
                 enrolling=None,
                 message=None,
                 ts=ts,
+            )
+            status = status.model_copy(
+                update={
+                    "frame_age_ms": round(max(0.0, time.time() - frame_ts) * 1000, 1),
+                    "processing_ms": round((time.monotonic() - mono_now) * 1000, 1),
+                }
             )
             self._status = status
             target = self._tracker.target()

@@ -70,6 +70,8 @@ class ReachyRobotController:
         self._stop_evt = threading.Event()
         self._threads: list[threading.Thread] = []
         self._media_ok = False
+        self._frame: np.ndarray | None = None
+        self._frame_received_ts = 0.0
         # The body motor hunts (shakes) around its target when standing still. The body is a
         # turntable (no gravity load), so it is safe to switch ONLY its torque off when idle.
         self._body_relaxed = False
@@ -103,7 +105,11 @@ class ReachyRobotController:
         self._resolve_conflicts()
         self._connect()
         self._stop_evt.clear()
-        for name, fn in (("control", self._control_loop), ("monitor", self._monitor_loop)):
+        for name, fn in (
+            ("control", self._control_loop),
+            ("monitor", self._monitor_loop),
+            ("video", self._video_loop),
+        ):
             t = threading.Thread(target=fn, name=f"reachy-{name}", daemon=True)
             t.start()
             self._threads.append(t)
@@ -184,6 +190,11 @@ class ReachyRobotController:
             self._mini = ReachyMini(media_backend="no_media", **kw)
             self._media_ok = False
             self._set_msg("connected without video (GStreamer webrtc plugin missing?)")
+        # Do not delay vision to synchronize it with the audio playback clock.
+        camera = self._mini.media.camera if self._media_ok else None
+        sink = getattr(camera, "_appsink_video", None)
+        if sink is not None:
+            sink.set_property("sync", False)
         self._mini.stop_head_tracking()
         motors = self._get("/api/motors/status").get("mode", "unknown")
         with self._lock:
@@ -329,7 +340,7 @@ class ReachyRobotController:
         last_antennas: tuple[float, float] | None = None
         relax_after = self.cfg.body_relax_after_s
         idle_since: float | None = None
-        read_every = max(1, self.cfg.control_hz // 10)
+        read_every = max(1, self.cfg.control_hz // 30)
         i = 0
         # timing stats, logged every 10 s while streaming
         stats_t0, n_ticks, worst_dt, worst_send, late = time.perf_counter(), 0, 0.0, 0.0, 0
@@ -548,10 +559,29 @@ class ReachyRobotController:
         with self._lock:
             return self._state.model_copy(deep=True)
 
+    def _video_loop(self) -> None:
+        """The only camera reader; GUI and vision share the newest complete frame."""
+        while not self._stop_evt.is_set():
+            if not self._media_ok or self._mini is None:
+                self._stop_evt.wait(0.1)
+                continue
+            try:
+                frame = self._mini.media.get_frame()
+                if frame is not None:
+                    with self._lock:
+                        self._frame, self._frame_received_ts = frame, time.time()
+                else:
+                    self._stop_evt.wait(0.005)
+            except Exception:
+                log.debug("camera read failed", exc_info=True)
+                self._stop_evt.wait(0.1)
+
+    def latest_frame_sample(self) -> tuple[np.ndarray | None, float]:
+        """Frame and local reception time (not sensor exposure time), without blocking."""
+        with self._lock:
+            if time.time() - self._frame_received_ts > 0.5:
+                return None, self._frame_received_ts
+            return self._frame, self._frame_received_ts
+
     def latest_frame(self) -> np.ndarray | None:
-        if not self._media_ok or self._mini is None:
-            return None
-        try:
-            return self._mini.media.get_frame()
-        except Exception:  # noqa: BLE001
-            return None
+        return self.latest_frame_sample()[0]

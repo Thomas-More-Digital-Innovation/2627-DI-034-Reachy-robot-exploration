@@ -1,5 +1,7 @@
 """Following: dead zone, latency compensation, body/head split, rate limiting."""
 
+import pytest
+
 from reachy_assistant.robot.types import LookRequest, Pose, RobotState
 from reachy_assistant.vision.camera import intrinsics
 from reachy_assistant.vision.follow import FollowConfig, FollowController
@@ -8,6 +10,11 @@ from reachy_assistant.vision.types import Target, VisionStatus
 K = intrinsics()
 CX, CY = float(K[0, 2]), float(K[1, 2])
 FRAME = (1280, 720)
+
+
+@pytest.fixture(autouse=True)
+def follow_clock(monkeypatch):
+    monkeypatch.setattr("reachy_assistant.vision.follow.time.time", lambda: 100.3)
 
 
 class StubController:
@@ -59,13 +66,10 @@ def test_large_offset_aims_head_while_body_catches_up() -> None:
     fc.record_pose(100.0, Pose())
     fc.on_target(*_locked(60, CY, 100.3))  # far left
     (req,) = ctrl.looks
-    assert (req.body_yaw_deg or 0) > 15
-    assert req.head_yaw_deg == req.body_yaw_deg
-    ctrl._state.target = Pose(body_yaw_deg=req.body_yaw_deg or 0)
-    ctrl._state.present = Pose(body_yaw_deg=req.body_yaw_deg or 0)
-    next_req = fc.plan(_locked(60, CY, 100.3)[0], FRAME, 100.4)
-    assert next_req is not None
-    assert abs(next_req.head_yaw_deg or 0) < 1e-6
+    assert (req.body_yaw_deg or 0) > 0
+    assert (req.head_yaw_deg or 0) > 0
+    assert (req.body_yaw_deg or 0) + (req.head_yaw_deg or 0) <= fc._yaw_pid.output_limit
+    assert req.head_yaw_deg != req.body_yaw_deg
 
 
 def test_uses_pose_at_capture_time_not_present() -> None:
@@ -74,8 +78,8 @@ def test_uses_pose_at_capture_time_not_present() -> None:
     fc.record_pose(99.0, Pose(head_yaw_deg=0.0))  # where the head was when the frame was taken
     fc.record_pose(100.0, Pose(head_yaw_deg=10.0))  # it has moved on since
     t, st = _locked(CX - 120, CY, 99.25)  # frame grabbed at 99.25 -> seen from pose at 99.0
-    fc.on_target(t, st)
-    (req,) = ctrl.looks
+    req = fc.plan(t, FRAME, 99.3)
+    assert req is not None
     d_yaw = req.head_yaw_deg or 0.0
     assert 5 < d_yaw < 15  # based on head 0 at capture time, not head 10 now
 
@@ -192,3 +196,47 @@ def test_sentry_waypoints_respect_configured_limits() -> None:
         assert -40 <= goal.body_yaw_deg <= 50
         assert -20 <= goal.head_yaw_deg <= 25
         assert -5 <= goal.head_pitch_deg <= 0
+
+
+@pytest.mark.parametrize("delay", [0.15, 0.25, 0.35])
+def test_delayed_closed_loop_settles_without_large_overshoot(monkeypatch, delay) -> None:
+    from reachy_assistant.config import load_settings
+    from reachy_assistant.robot.motion import PoseLimiter
+
+    monkeypatch.setattr("reachy_assistant.vision.follow.pixel_to_angles", lambda u, v, w, h: (u, v))
+    cfg = load_settings().robot
+    ctrl = StubController()
+    fc = FollowController(ctrl, limits=cfg.limits)
+    limiter = PoseLimiter(cfg)
+    history = [(100.0, Pose())]
+    world_angles = []
+    for i in range(600):
+        now = 100.0 + i * 0.02
+        pose = limiter.step(0.02)
+        ctrl._state.present = pose
+        fc.record_pose(now, pose)
+        history.append((now, pose))
+        if i % 2 == 0:
+            captured = next(p for ts, p in reversed(history) if ts <= max(100.0, now - delay))
+            target = Target(
+                u=35 - captured.body_yaw_deg - captured.head_yaw_deg,
+                v=-5 - captured.head_pitch_deg,
+                frame_ts=now,
+                track_id=1,
+            )
+            req = fc.plan(target, FRAME, now)
+            if req is not None:
+                limiter.set_target(req)
+                ctrl._state.target = limiter.target()
+        world_angles.append(pose.body_yaw_deg + pose.head_yaw_deg)
+    assert max(world_angles) < 40
+    assert max(abs(35 - yaw) for yaw in world_angles[-100:]) < 3.5
+
+
+def test_stale_observation_brakes_instead_of_correcting(monkeypatch) -> None:
+    ctrl = StubController()
+    fc = _fc(ctrl)
+    fc.record_pose(99.0, Pose())
+    fc.on_target(*_locked(CX - 200, CY, 99.0))
+    assert not ctrl.looks and ctrl.stops == 1
+    assert fc._pid_ts is None

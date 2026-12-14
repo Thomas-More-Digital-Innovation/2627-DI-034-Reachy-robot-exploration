@@ -55,6 +55,8 @@ class VisionStatus(BaseModel):
     faces: list[FaceView] = Field(default_factory=list)
     frame_size: tuple[int, int] | None = None  # (w, h)
     fps: float = 0.0
+    frame_age_ms: float = 0.0  # local reception -> completed detection; excludes camera/network delay
+    processing_ms: float = 0.0
     enrolling: str | None = None  # name being enrolled right now
     message: str | None = None
     ts: float = 0.0
