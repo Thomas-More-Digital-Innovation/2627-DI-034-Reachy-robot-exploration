@@ -65,14 +65,23 @@ function makeState(overrides: Partial<RobotState> = {}): RobotState {
 describe('App Live control page', () => {
   let fetchMock: ReturnType<typeof vi.fn>
 
+  const defaultFetch = (url: string): Promise<Response> => {
+    if (url === '/api/voice/state') {
+      return Promise.resolve(
+        new Response(JSON.stringify({ state: 'idle', history: [] }), {
+          status: 200,
+        }),
+      )
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify(makeState()), { status: 200 }),
+    )
+  }
+
   beforeEach(() => {
     MockWebSocket.instances = []
     vi.stubGlobal('WebSocket', MockWebSocket)
-    fetchMock = vi.fn().mockImplementation(() =>
-      Promise.resolve(
-        new Response(JSON.stringify(makeState()), { status: 200 }),
-      ),
-    )
+    fetchMock = vi.fn().mockImplementation(defaultFetch)
     vi.stubGlobal('fetch', fetchMock)
   })
 
@@ -215,11 +224,16 @@ describe('App Live control page', () => {
     })
 
     // Simulate an error response and dismiss it
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ detail: 'Motors faulted' }), {
-        status: 500,
-      }),
-    )
+    fetchMock.mockImplementation((url: string) => {
+      if (url === '/api/robot/stop') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: 'Motors faulted' }), {
+            status: 500,
+          }),
+        )
+      }
+      return defaultFetch(url)
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
 
     const alert = await screen.findByRole('alert')
@@ -231,12 +245,14 @@ describe('App Live control page', () => {
 
   it('disables motion controls and shows working indicator while wake is in flight', async () => {
     let resolveWake!: (res: Response) => void
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>((resolve) => {
+    fetchMock.mockImplementation((url: string) => {
+      if (url === '/api/robot/wake') {
+        return new Promise<Response>((resolve) => {
           resolveWake = resolve
-        }),
-    )
+        })
+      }
+      return defaultFetch(url)
+    })
 
     render(<App />)
     const ws = MockWebSocket.instances[0]

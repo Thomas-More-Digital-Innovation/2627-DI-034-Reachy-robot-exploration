@@ -10,6 +10,7 @@ import type { LookRequest, NudgeRequest } from './api/types'
 import { useRobotState } from './api/useRobotState'
 import { RobotPanel } from './components/RobotPanel'
 import { VideoFeed } from './components/VideoFeed'
+import { VoicePanel } from './components/VoicePanel'
 import './App.css'
 
 type ConnectionColor = 'green' | 'orange' | 'red'
@@ -35,7 +36,7 @@ function getErrorMessage(error: unknown): string {
 }
 
 export function App() {
-  const { state, connected: wsConnected } = useRobotState()
+  const { state, connected: wsConnected, subscribe } = useRobotState()
   const [error, setError] = useState<string | null>(null)
   const [lifecyclePending, setLifecyclePending] = useState<
     'wake' | 'sleep' | null
@@ -110,7 +111,10 @@ export function App() {
       )}
 
       <main className="live-layout">
-        <VideoFeed />
+        <div className="left-column">
+          <VideoFeed />
+          <VoicePanel subscribe={subscribe} />
+        </div>
         <RobotPanel
           state={state}
           lifecyclePending={lifecyclePending}

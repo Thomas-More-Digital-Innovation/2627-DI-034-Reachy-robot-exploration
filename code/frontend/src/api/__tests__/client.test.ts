@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  ApiError,
+  cancelVoice,
   getHealth,
   getRobotState,
+  getVoiceState,
   lookRobot,
   nudgeRobot,
+  resetVoice,
+  sayVoice,
   sleepRobot,
+  startVoicePtt,
   stopRobot,
+  stopVoicePtt,
   wakeRobot,
 } from '../client'
 import type { RobotState } from '../types'
@@ -132,6 +139,105 @@ describe('api client', () => {
       7,
       '/api/robot/stop',
       expect.objectContaining({ method: 'POST' }),
+    )
+  })
+
+  it('calls voice endpoints with expected paths, methods, and bodies', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            state: 'idle',
+            history: [{ role: 'user', content: 'Hi' }],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ state: 'listening' }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ state: 'thinking', turn_id: 'turn-1' }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ state: 'idle' }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ state: 'speaking' }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({}), { status: 200 }),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await getVoiceState()).toEqual({
+      state: 'idle',
+      history: [{ role: 'user', content: 'Hi' }],
+    })
+    expect(await startVoicePtt()).toEqual({ state: 'listening' })
+    expect(await stopVoicePtt()).toEqual({
+      state: 'thinking',
+      turn_id: 'turn-1',
+    })
+    expect(await cancelVoice()).toEqual({ state: 'idle' })
+    expect(await sayVoice({ text: 'Hello class' })).toEqual({
+      state: 'speaking',
+    })
+    expect(await resetVoice()).toEqual({})
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      '/api/voice/state',
+      expect.objectContaining({ method: 'GET' }),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      '/api/voice/ptt/start',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/api/voice/ptt/stop',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      '/api/voice/cancel',
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      5,
+      '/api/voice/say',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ text: 'Hello class' }),
+      }),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      6,
+      '/api/voice/reset',
+      expect.objectContaining({ method: 'POST' }),
+    )
+  })
+
+  it('throws ApiError with HTTP status on 404 voice state', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ detail: 'Not Found' }), {
+        status: 404,
+        statusText: 'Not Found',
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(getVoiceState()).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 404 &&
+        err.message === 'Not Found',
     )
   })
 })

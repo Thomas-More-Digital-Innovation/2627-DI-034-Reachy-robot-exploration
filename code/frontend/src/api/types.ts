@@ -47,6 +47,94 @@ export interface RobotStateWsMessage {
   state: RobotState
 }
 
+export type VoiceState = 'idle' | 'listening' | 'thinking' | 'speaking'
+
+export type TranscriptRole = 'user' | 'assistant'
+
+export interface VoiceHistoryEntry {
+  role: TranscriptRole
+  content: string
+}
+
+export interface VoiceStateResponse {
+  state: VoiceState
+  history: VoiceHistoryEntry[]
+}
+
+export interface VoicePttStartResponse {
+  state: VoiceState
+}
+
+export interface VoicePttStopResponse {
+  state: VoiceState
+  turn_id: string | null
+}
+
+export interface VoiceCancelResponse {
+  state: VoiceState
+}
+
+export interface VoiceSayRequest {
+  text: string
+}
+
+export interface VoiceSayResponse {
+  state: VoiceState
+}
+
+export type VoiceResetResponse = Record<string, unknown>
+
+export interface TurnMetrics {
+  turn_id: string
+  stt_ms: number | null
+  llm_first_token_ms: number | null
+  first_audio_ms: number | null
+  total_ms: number | null
+  llm_endpoint: string | null
+}
+
+export interface TranscriptEntry {
+  id: string
+  turn_id: string | null
+  role: TranscriptRole
+  text: string
+  final: boolean
+}
+
+export interface VoiceStateWsMessage {
+  type: 'voice_state'
+  state: VoiceState
+}
+
+export interface TranscriptWsMessage {
+  type: 'transcript'
+  turn_id: string
+  role: TranscriptRole
+  text: string
+  final: boolean
+}
+
+export interface TurnMetricsWsMessage extends TurnMetrics {
+  type: 'turn_metrics'
+}
+
+export interface VoiceErrorWsMessage {
+  type: 'voice_error'
+  message: string
+}
+
+export interface VoiceReadyWsMessage {
+  type: 'voice_ready'
+}
+
+export type StateWsMessage =
+  | RobotStateWsMessage
+  | VoiceStateWsMessage
+  | TranscriptWsMessage
+  | TurnMetricsWsMessage
+  | VoiceErrorWsMessage
+  | VoiceReadyWsMessage
+
 export const POSE_LIMITS = {
   body_yaw_deg: { min: -90, max: 90 },
   head_yaw_deg: { min: -45, max: 45 },

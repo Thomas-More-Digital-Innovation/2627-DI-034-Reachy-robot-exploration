@@ -1,34 +1,124 @@
-import { useEffect, useState } from 'react'
-import type { RobotState, RobotStateWsMessage } from './types'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type {
+  RobotState,
+  StateWsMessage,
+  TranscriptRole,
+  VoiceState,
+} from './types'
 
 const INITIAL_RECONNECT_MS = 1000
 const MAX_RECONNECT_MS = 10000
+
+export type StateWsListener = (message: StateWsMessage) => void
+export type StateWsSubscribe = (listener: StateWsListener) => () => void
 
 export function buildWsUrl(path = '/ws/state'): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   return `${protocol}//${window.location.host}${path}`
 }
 
-function isRobotStateMessage(value: unknown): value is RobotStateWsMessage {
+export function isVoiceState(value: unknown): value is VoiceState {
+  return (
+    value === 'idle' ||
+    value === 'listening' ||
+    value === 'thinking' ||
+    value === 'speaking'
+  )
+}
+
+function isTranscriptRole(value: unknown): value is TranscriptRole {
+  return value === 'user' || value === 'assistant'
+}
+
+function asNullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' ? value : null
+}
+
+export function parseStateWsMessage(value: unknown): StateWsMessage | null {
   if (!value || typeof value !== 'object') {
-    return false
+    return null
   }
   const msg = value as Record<string, unknown>
-  return (
-    msg.type === 'robot_state' &&
-    typeof msg.state === 'object' &&
-    msg.state !== null
-  )
+
+  switch (msg.type) {
+    case 'robot_state':
+      if (typeof msg.state === 'object' && msg.state !== null) {
+        return { type: 'robot_state', state: msg.state as RobotState }
+      }
+      return null
+
+    case 'voice_state':
+      if (isVoiceState(msg.state)) {
+        return { type: 'voice_state', state: msg.state }
+      }
+      return null
+
+    case 'transcript':
+      if (
+        typeof msg.turn_id === 'string' &&
+        isTranscriptRole(msg.role) &&
+        typeof msg.text === 'string' &&
+        typeof msg.final === 'boolean'
+      ) {
+        return {
+          type: 'transcript',
+          turn_id: msg.turn_id,
+          role: msg.role,
+          text: msg.text,
+          final: msg.final,
+        }
+      }
+      return null
+
+    case 'turn_metrics':
+      if (typeof msg.turn_id === 'string') {
+        return {
+          type: 'turn_metrics',
+          turn_id: msg.turn_id,
+          stt_ms: asNullableNumber(msg.stt_ms),
+          llm_first_token_ms: asNullableNumber(msg.llm_first_token_ms),
+          first_audio_ms: asNullableNumber(msg.first_audio_ms),
+          total_ms: asNullableNumber(msg.total_ms),
+          llm_endpoint: asNullableString(msg.llm_endpoint),
+        }
+      }
+      return null
+
+    case 'voice_error':
+      if (typeof msg.message === 'string') {
+        return { type: 'voice_error', message: msg.message }
+      }
+      return null
+
+    case 'voice_ready':
+      return { type: 'voice_ready' }
+
+    default:
+      return null
+  }
 }
 
 export interface UseRobotStateResult {
   state: RobotState | null
   connected: boolean
+  subscribe: StateWsSubscribe
 }
 
 export function useRobotState(): UseRobotStateResult {
   const [state, setState] = useState<RobotState | null>(null)
   const [connected, setConnected] = useState(false)
+  const listenersRef = useRef<Set<StateWsListener>>(new Set())
+
+  const subscribe = useCallback<StateWsSubscribe>((listener) => {
+    listenersRef.current.add(listener)
+    return () => {
+      listenersRef.current.delete(listener)
+    }
+  }, [])
 
   useEffect(() => {
     let disposed = false
@@ -59,8 +149,15 @@ export function useRobotState(): UseRobotStateResult {
         }
         try {
           const parsed: unknown = JSON.parse(event.data)
-          if (isRobotStateMessage(parsed)) {
-            setState(parsed.state)
+          const message = parseStateWsMessage(parsed)
+          if (!message) {
+            return
+          }
+          if (message.type === 'robot_state') {
+            setState(message.state)
+          }
+          for (const listener of listenersRef.current) {
+            listener(message)
           }
         } catch {
           // Ignore malformed JSON frames.
@@ -96,5 +193,5 @@ export function useRobotState(): UseRobotStateResult {
     }
   }, [])
 
-  return { state, connected }
+  return { state, connected, subscribe }
 }
