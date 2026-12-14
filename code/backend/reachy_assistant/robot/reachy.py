@@ -143,8 +143,24 @@ class ReachyRobotController:
             with self._lock:
                 self._state.conflict = name
 
+    def _ensure_media_acquired(self) -> None:
+        """A no-media SDK client releases the daemon's camera/mic (and its WebRTC server on
+        :8443). If such a client died without re-acquiring, video stays off until we acquire."""
+        st = self._get("/api/media/status")
+        if st.get("no_media") or not st.get("released"):
+            return
+        self._set_msg("re-acquiring robot camera/mic")
+        self._post("/api/media/acquire", timeout=20)
+        deadline = time.time() + 15
+        while time.time() < deadline and not self._get("/api/media/status").get("available"):
+            time.sleep(0.5)
+
     def _connect(self) -> None:
         kw = dict(host=self.cfg.host, connection_mode="network", timeout=20, automatic_body_yaw=False)
+        try:
+            self._ensure_media_acquired()
+        except Exception:  # noqa: BLE001 - video is optional; control must still work
+            log.warning("could not re-acquire robot media", exc_info=True)
         try:
             self._mini = ReachyMini(media_backend="webrtc", **kw)
             self._media_ok = True
