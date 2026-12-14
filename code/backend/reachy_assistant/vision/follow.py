@@ -6,7 +6,7 @@ the pose at capture time is looked up in a short pose history; using the present
 would make the robot overshoot and oscillate.
 
 Motion style (the user's tuning, see memory/feedback-slow-smooth-motion):
-- the controller's rate limiter does all smoothing; we only set targets (max 10/s)
+- the controller's rate limiter does all smoothing; we only set targets (max 20/s)
 - dead zone of a few degrees, so the motors don't hunt around a face that is already centred
 - the head does the fine aim; the body turns only when the head would look > body_hysteresis_deg
   sideways, and then turns fully so the head can come back to the middle
@@ -32,10 +32,10 @@ log = logging.getLogger(__name__)
 class FollowConfig:
     video_latency_s: float = 0.25  # camera -> laptop delay; pose is looked up at frame_ts - this
     deadband_deg: float = 3.0  # don't correct smaller errors (stops hunting)
-    min_change_deg: float = 1.0  # don't resend targets that barely changed
-    gain: float = 0.85  # < 1: approach the face without overshooting
+    min_change_deg: float = 0.5  # don't resend targets that barely changed
+    gain: float = 1.0  # < 1: approach the face without overshooting
     body_hysteresis_deg: float = 15.0  # head may look this far sideways before the body turns
-    max_rate_hz: float = 10.0
+    max_rate_hz: float = 20.0
     sample_hz: float = 20.0  # pose history sampling
 
 
@@ -103,7 +103,9 @@ class FollowController:
         """Look request for this target, or None if no correction is needed."""
         w, h = frame_size
         d_yaw, d_pitch = pixel_to_angles(target.u, target.v, w, h)
-        if abs(d_yaw) < self.cfg.deadband_deg and abs(d_pitch) < self.cfg.deadband_deg:
+        state = self.controller.state()
+        body_moving = abs(state.target.body_yaw_deg - state.present.body_yaw_deg) >= self.cfg.min_change_deg
+        if not body_moving and abs(d_yaw) < self.cfg.deadband_deg and abs(d_pitch) < self.cfg.deadband_deg:
             return None
         seen_from = self.pose_at(target.frame_ts - self.cfg.video_latency_s)
         if seen_from is None:
@@ -112,11 +114,12 @@ class FollowController:
         want_yaw = seen_from.body_yaw_deg + seen_from.head_yaw_deg + g * d_yaw  # world yaw
         want_pitch = seen_from.head_pitch_deg + g * d_pitch
 
-        current = self.controller.state().target
-        body = current.body_yaw_deg
-        head = want_yaw - body
-        if abs(head) > self.cfg.body_hysteresis_deg:
-            body, head = want_yaw, 0.0  # body takes over, head back to the middle
+        body = state.target.body_yaw_deg
+        if abs(want_yaw - body) > self.cfg.body_hysteresis_deg:
+            body = want_yaw
+        # Track immediately from the body's present angle. As the body catches up,
+        # the head returns to centre without interrupting the world-space aim.
+        head = want_yaw - state.present.body_yaw_deg
         return LookRequest(body_yaw_deg=body, head_yaw_deg=head, head_pitch_deg=want_pitch)
 
     def on_target(self, target: Target | None, status: VisionStatus) -> None:
