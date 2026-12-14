@@ -151,3 +151,25 @@ export function setVolume(volume: number): Promise<VolumeResponse> {
     body: JSON.stringify({ volume }),
   })
 }
+
+export interface VoiceReferenceInfo {
+  exists: boolean
+  duration_s: number
+  updated: string | null
+}
+
+export function getVoiceReference(): Promise<VoiceReferenceInfo> {
+  return apiRequest<VoiceReferenceInfo>('/api/voice/reference')
+}
+
+export function uploadVoiceReference(audio: Blob): Promise<VoiceReferenceInfo> {
+  return apiRequest<VoiceReferenceInfo>('/api/voice/reference', {
+    method: 'POST',
+    headers: { 'Content-Type': audio.type || 'application/octet-stream' },
+    body: audio,
+  })
+}
+
+export function deleteVoiceReference(): Promise<VoiceReferenceInfo> {
+  return apiRequest<VoiceReferenceInfo>('/api/voice/reference', { method: 'DELETE' })
+}

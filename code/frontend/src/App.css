@@ -706,3 +706,40 @@
   color: #c0392b;
   font-size: 0.8rem;
 }
+
+.voice-reference {
+  margin: 0.5rem 0;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  padding: 0.4rem 0.7rem;
+}
+.voice-reference summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.voice-reference-status {
+  font-weight: 400;
+  color: #666;
+  font-size: 0.85rem;
+}
+.voice-reference-help {
+  font-size: 0.85rem;
+  color: #555;
+}
+.voice-reference-text {
+  margin: 0.4rem 0;
+  padding: 0.5rem 0.8rem;
+  border-left: 3px solid #4a7bd1;
+  background: #f5f8fd;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+.voice-reference-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.voice-reference-controls audio {
+  height: 32px;
+}

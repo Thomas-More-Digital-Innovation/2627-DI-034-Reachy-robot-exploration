@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from reachy_assistant import __version__
 from reachy_assistant.api.events import EventHub
 from reachy_assistant.robot.types import LookRequest, NudgeRequest, RobotController, RobotState
+from reachy_assistant.voice import reference
 from reachy_assistant.voice.pipeline import VoicePipeline
 
 MJPEG_MAX_FPS = 15.0
@@ -65,6 +66,30 @@ def build_router(
     def robot_limits() -> dict[str, Any]:
         """Allowed ranges in degrees, e.g. {"head_yaw_deg": [-45, 45]}; the GUI sizes its sliders."""
         return limits or {}
+
+    @router.get("/api/voice/reference")
+    def voice_reference_info() -> dict[str, object]:
+        return reference.reference_info()
+
+    @router.post("/api/voice/reference")
+    async def voice_reference_upload(request: Request) -> dict[str, object]:
+        """Raw audio body (any format ffmpeg reads, e.g. audio/webm from MediaRecorder)."""
+        data = await request.body()
+        try:
+            return await run_in_threadpool(reference.save_reference, data)
+        except reference.ReferenceError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+
+    @router.get("/api/voice/reference.wav")
+    def voice_reference_audio() -> Response:
+        if not reference.USER_REFERENCE.exists():
+            raise HTTPException(status_code=404, detail="no reference recording")
+        return Response(content=reference.USER_REFERENCE.read_bytes(), media_type="audio/wav")
+
+    @router.delete("/api/voice/reference")
+    def voice_reference_delete() -> dict[str, object]:
+        reference.delete_reference()
+        return reference.reference_info()
 
     @router.get("/api/robot/volume")
     def robot_volume() -> dict[str, Any]:
