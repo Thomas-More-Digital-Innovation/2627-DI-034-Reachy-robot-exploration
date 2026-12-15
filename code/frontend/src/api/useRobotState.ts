@@ -3,6 +3,7 @@ import type {
   RobotState,
   StateWsMessage,
   TranscriptRole,
+  VisionStatus,
   VoiceState,
 } from './types'
 
@@ -106,6 +107,28 @@ export function parseStateWsMessage(value: unknown): StateWsMessage | null {
     case 'vad':
       if (typeof msg.speech === 'boolean') {
         return { type: 'vad', speech: msg.speech }
+      }
+      return null
+
+    case 'vision_status':
+      if (typeof msg.status === 'object' && msg.status !== null) {
+        return { type: 'vision_status', status: msg.status as VisionStatus }
+      }
+      return null
+
+    case 'vision_enrolled':
+      if (typeof msg.name === 'string' && typeof msg.samples === 'number') {
+        return {
+          type: 'vision_enrolled',
+          name: msg.name,
+          samples: msg.samples,
+        }
+      }
+      return null
+
+    case 'vision_error':
+      if (typeof msg.message === 'string') {
+        return { type: 'vision_error', message: msg.message }
       }
       return null
 

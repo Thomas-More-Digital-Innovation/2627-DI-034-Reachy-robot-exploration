@@ -16,6 +16,7 @@ class Limits(BaseModel):
     body_yaw_deg: tuple[float, float]
     head_yaw_deg: tuple[float, float]
     head_pitch_deg: tuple[float, float]
+    head_roll_deg: tuple[float, float] = (-10.0, 10.0)
     # Max look-DOWN pitch as a function of |head yaw| (points, linear in between, flat outside).
     # Looking down while turned far sideways makes the head hit the body.
     head_down_vs_yaw: list[tuple[float, float]] = [(15.0, 15.0), (35.0, 0.0)]
@@ -34,6 +35,7 @@ class RobotConfig(BaseModel):
     limits: Limits
     speed: Speed
     control_hz: int
+    video_width: int = 640  # maximum cached frame width; 0 preserves native size (client-side only)
     body_relax_after_s: float = 1.0  # 0 = never relax the body motor
 
 

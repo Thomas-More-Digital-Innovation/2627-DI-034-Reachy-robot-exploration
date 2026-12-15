@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
-code/.gst-plugins/
+code/.gst-plugins
 code/.build/
 code/.models/
 code/.voices/
+code/.faces/

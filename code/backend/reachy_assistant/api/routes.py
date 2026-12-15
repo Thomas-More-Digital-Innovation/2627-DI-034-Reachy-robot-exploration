@@ -12,15 +12,17 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from reachy_assistant import __version__
 from reachy_assistant.api.events import EventHub
 from reachy_assistant.robot.types import LookRequest, NudgeRequest, RobotController, RobotState
+from reachy_assistant.vision.types import FollowMode, TeacherInfo, VisionStatus
+from reachy_assistant.vision.worker import EnrollmentInProgressError, VisionWorker
 from reachy_assistant.voice import reference
 from reachy_assistant.voice.pipeline import VoicePipeline
 
-MJPEG_MAX_FPS = 15.0
+MJPEG_MAX_FPS = 30.0
 MJPEG_MIN_INTERVAL = 1.0 / MJPEG_MAX_FPS
 MAX_VIDEO_WIDTH = 960
 JPEG_QUALITY = 75
@@ -37,6 +39,44 @@ def _encode_jpeg(frame: np.ndarray) -> bytes:
     return encoded.tobytes()
 
 
+def _draw_vision_overlay(frame: np.ndarray, status: VisionStatus) -> np.ndarray:
+    """Draw tracked face boxes, labels, and state/mode onto a copy of `frame`."""
+    out = frame.copy()
+    h, w = out.shape[:2]
+    sx = w / float(status.frame_size[0]) if status.frame_size and status.frame_size[0] > 0 else 1.0
+    sy = h / float(status.frame_size[1]) if status.frame_size and status.frame_size[1] > 0 else 1.0
+
+    for face in status.faces:
+        fx, fy, fw, fh = face.box
+        x1 = int(round(fx * sx))
+        y1 = int(round(fy * sy))
+        x2 = int(round((fx + fw) * sx))
+        y2 = int(round((fy + fh) * sy))
+        color = (0, 255, 0) if face.is_target else (255, 255, 255)
+        cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
+
+        if face.label is not None:
+            label = f"{face.label} {face.similarity:.2f}" if face.similarity is not None else face.label
+        else:
+            label = "?"
+        text_y = max(18, y1 - 8)
+        cv2.putText(out, label, (x1, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2.LINE_AA)
+
+    corner = f"{status.mode} | {status.state}"
+    if status.enrolling:
+        corner += f" | enrolling: {status.enrolling}"
+    (tw, th), baseline = cv2.getTextSize(corner, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)
+    pad = 6
+    y_bot = h - 10
+    cv2.rectangle(
+        out, (8, max(0, y_bot - th - pad)), (8 + tw + 2 * pad, min(h - 1, y_bot + baseline)), (0, 0, 0), -1
+    )
+    cv2.putText(
+        out, corner, (8 + pad, y_bot), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA
+    )
+    return out
+
+
 class SayRequest(BaseModel):
     text: str
 
@@ -49,13 +89,33 @@ class VolumeRequest(BaseModel):
     volume: int = Field(ge=0, le=100)
 
 
+class VisionModeRequest(BaseModel):
+    mode: FollowMode
+
+
+class EnrollRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    seconds: float = Field(default=12.0, gt=0.0, allow_inf_nan=False)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped or len(stripped) > 40:
+            raise ValueError("name must be 1-40 non-empty characters")
+        if not all(ch.isalpha() or ch.isdecimal() or ch in (" ", "-") for ch in value):
+            raise ValueError("name may only contain letters, digits, spaces, and '-'")
+        return stripped
+
+
 def build_router(
     controller: RobotController,
     limits: dict[str, Any] | None = None,
     pipeline: VoicePipeline | None = None,
     hub: EventHub | None = None,
+    vision: VisionWorker | None = None,
 ) -> APIRouter:
-    """Create the API router bound to a RobotController and optional VoicePipeline."""
+    """Create the API router bound to a RobotController and optional VoicePipeline / VisionWorker."""
     router = APIRouter()
 
     @router.get("/api/health")
@@ -145,6 +205,10 @@ def build_router(
                     t0 = time.monotonic()
                     frame = controller.latest_frame()
                     if frame is not None:
+                        if vision is not None:
+                            status = vision.status()
+                            if status.mode != "off":
+                                frame = _draw_vision_overlay(frame, status)
                         jpg = _encode_jpeg(frame)
                         yield (b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n")
                     elapsed = time.monotonic() - t0
@@ -207,6 +271,38 @@ def build_router(
         def voice_reset() -> dict[str, Any]:
             pipeline.reset_history()
             return {"state": pipeline.state, "history": pipeline.history()}
+
+    if vision is not None:
+
+        @router.get("/api/vision/status", response_model=VisionStatus)
+        def vision_status() -> VisionStatus:
+            return vision.status()
+
+        @router.post("/api/vision/mode", response_model=VisionStatus)
+        def vision_set_mode(req: VisionModeRequest) -> VisionStatus:
+            return vision.set_mode(req.mode)
+
+        @router.post("/api/vision/enroll", status_code=202)
+        def vision_enroll(req: EnrollRequest) -> dict[str, str]:
+            try:
+                vision.start_enroll(req.name, seconds=req.seconds)
+            except EnrollmentInProgressError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return {"enrolling": req.name}
+
+        @router.post("/api/vision/enroll/cancel")
+        def vision_enroll_cancel() -> dict[str, bool]:
+            return {"cancelled": vision.cancel_enroll()}
+
+        @router.get("/api/vision/teachers", response_model=list[TeacherInfo])
+        def vision_teachers() -> list[TeacherInfo]:
+            return vision.list_teachers()
+
+        @router.delete("/api/vision/teachers/{name}")
+        def vision_delete_teacher(name: str) -> dict[str, str]:
+            if not vision.delete_teacher(name):
+                raise HTTPException(status_code=404, detail=f"unknown teacher: {name}")
+            return {"deleted": name}
 
     @router.websocket("/ws/state")
     async def ws_state(websocket: WebSocket) -> None:

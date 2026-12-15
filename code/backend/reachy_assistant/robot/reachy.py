@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
 import requests
 from scipy.signal import resample_poly
@@ -36,6 +37,7 @@ from reachy_mini.utils import create_head_pose  # noqa: E402
 from scipy.spatial.transform import Rotation  # noqa: E402
 
 from reachy_assistant.config import RobotConfig  # noqa: E402
+from reachy_assistant.robot.expression import SpeakingMotion  # noqa: E402
 from reachy_assistant.robot.motion import PoseLimiter  # noqa: E402
 from reachy_assistant.robot.types import (  # noqa: E402
     AUDIO_IN_RATE,
@@ -69,6 +71,8 @@ class ReachyRobotController:
         self._stop_evt = threading.Event()
         self._threads: list[threading.Thread] = []
         self._media_ok = False
+        self._frame: np.ndarray | None = None
+        self._frame_received_ts = 0.0
         # The body motor hunts (shakes) around its target when standing still. The body is a
         # turntable (no gravity load), so it is safe to switch ONLY its torque off when idle.
         self._body_relaxed = False
@@ -78,6 +82,7 @@ class ReachyRobotController:
         self._in_rate = AUDIO_IN_RATE
         self._out_rate = 16000
         self._playing_until = 0.0
+        self._speaking_motion = SpeakingMotion()
 
     # ------------------------------------------------------------------ REST helpers
     def _get(self, path: str, timeout: float = 3.0) -> Any:
@@ -101,7 +106,11 @@ class ReachyRobotController:
         self._resolve_conflicts()
         self._connect()
         self._stop_evt.clear()
-        for name, fn in (("control", self._control_loop), ("monitor", self._monitor_loop)):
+        for name, fn in (
+            ("control", self._control_loop),
+            ("monitor", self._monitor_loop),
+            ("video", self._video_loop),
+        ):
             t = threading.Thread(target=fn, name=f"reachy-{name}", daemon=True)
             t.start()
             self._threads.append(t)
@@ -182,6 +191,11 @@ class ReachyRobotController:
             self._mini = ReachyMini(media_backend="no_media", **kw)
             self._media_ok = False
             self._set_msg("connected without video (GStreamer webrtc plugin missing?)")
+        # Do not delay vision to synchronize it with the audio playback clock.
+        camera = self._mini.media.camera if self._media_ok else None
+        sink = getattr(camera, "_appsink_video", None)
+        if sink is not None:
+            sink.set_property("sync", False)
         self._mini.stop_head_tracking()
         motors = self._get("/api/motors/status").get("mode", "unknown")
         with self._lock:
@@ -196,12 +210,15 @@ class ReachyRobotController:
         assert self._mini is not None
         body = math.degrees(self._mini.get_current_joint_positions()[0][0])
         p = self._mini.get_current_head_pose()
-        _roll, pitch, yaw = Rotation.from_matrix(p[:3, :3]).as_euler("xyz", degrees=True)
-        return Pose(body_yaw_deg=body, head_yaw_deg=yaw - body, head_pitch_deg=pitch)
+        roll, pitch, yaw = Rotation.from_matrix(p[:3, :3]).as_euler("xyz", degrees=True)
+        return Pose(body_yaw_deg=body, head_yaw_deg=yaw - body, head_pitch_deg=pitch, head_roll_deg=roll)
 
     def _sdk_target(self, pose: Pose) -> tuple[np.ndarray, float]:
         head = create_head_pose(
-            yaw=pose.body_yaw_deg + pose.head_yaw_deg, pitch=pose.head_pitch_deg, degrees=True
+            yaw=pose.body_yaw_deg + pose.head_yaw_deg,
+            pitch=pose.head_pitch_deg,
+            roll=pose.head_roll_deg,
+            degrees=True,
         )
         return head, math.radians(pose.body_yaw_deg)
 
@@ -221,7 +238,13 @@ class ReachyRobotController:
                 self._state.motors = "enabled"
             neutral = Pose()
             head, body = self._sdk_target(neutral)
-            self._mini.goto_target(head=head, body_yaw=body, duration=WAKE_SECONDS)
+            self._mini.goto_target(
+                head=head,
+                body_yaw=body,
+                antennas=[math.radians(-10), math.radians(10)],
+                duration=WAKE_SECONDS,
+            )
+            self._speaking_motion = SpeakingMotion()
             with self._limiter_lock:
                 self._limiter.reset(neutral)
             with self._lock:
@@ -318,9 +341,10 @@ class ReachyRobotController:
         last = time.perf_counter()
         next_tick = last
         last_sent: Pose | None = None
+        last_antennas: tuple[float, float] | None = None
         relax_after = self.cfg.body_relax_after_s
         idle_since: float | None = None
-        read_every = max(1, self.cfg.control_hz // 10)
+        read_every = max(1, self.cfg.control_hz // 30)
         i = 0
         # timing stats, logged every 10 s while streaming
         stats_t0, n_ticks, worst_dt, worst_send, late = time.perf_counter(), 0, 0.0, 0.0, 0
@@ -332,9 +356,11 @@ class ReachyRobotController:
                 with self._lock:
                     streaming = self._state.awake and not self._state.busy and not self._state.conflict
                 if streaming and self._mini is not None:
+                    expression = self._speaking_motion.step(self.audio_playing(), dt)
                     with self._limiter_lock:
-                        lim = self._limiter.step(dt)
-                    pose = lim
+                        pose = self._limiter.step_with_expression(
+                            dt, expression.head_yaw_deg, expression.head_pitch_deg
+                        )
                     if last_sent is None or pose != last_sent:
                         if self._body_relaxed:
                             # Re-torque without a jump: the limp body may have been nudged, so
@@ -343,16 +369,21 @@ class ReachyRobotController:
                             pose = self._unrelax_body(pose)
                         head, body = self._sdk_target(pose)
                         t_send = time.perf_counter()
-                        self._mini.set_target(head=head, body_yaw=body)
+                        self._mini.set_target(head=head, body_yaw=body, antennas=list(expression.antennas))
+                        last_antennas = expression.antennas
                         worst_send = max(worst_send, time.perf_counter() - t_send)
                         last_sent = pose
                         idle_since = None
-                    elif relax_after > 0 and not self._body_relaxed:
-                        idle_since = idle_since if idle_since is not None else now
-                        if now - idle_since >= relax_after:
-                            self._mini.disable_motors(ids=[BODY_MOTOR])
-                            self._body_relaxed = True
-                            log.info("body idle: body motor relaxed (head stays powered)")
+                    else:
+                        if expression.antennas != last_antennas:
+                            self._mini.set_target(antennas=list(expression.antennas))
+                            last_antennas = expression.antennas
+                        if relax_after > 0 and not self._body_relaxed:
+                            idle_since = idle_since if idle_since is not None else now
+                            if now - idle_since >= relax_after:
+                                self._mini.disable_motors(ids=[BODY_MOTOR])
+                                self._body_relaxed = True
+                                log.info("body idle: body motor relaxed (head stays powered)")
                     n_ticks += 1
                     worst_dt = max(worst_dt, raw_dt)
                     late += raw_dt > 1.5 * period
@@ -367,6 +398,7 @@ class ReachyRobotController:
                         stats_t0, n_ticks, worst_dt, worst_send, late = now, 0, 0.0, 0.0, 0
                 else:
                     last_sent = None
+                    last_antennas = None
                     idle_since = None
                 if i % read_every == 0 and self._mini is not None:
                     present = self._read_present()
@@ -531,10 +563,34 @@ class ReachyRobotController:
         with self._lock:
             return self._state.model_copy(deep=True)
 
+    def _video_loop(self) -> None:
+        """The only camera reader; GUI and vision share the newest complete frame."""
+        while not self._stop_evt.is_set():
+            if not self._media_ok or self._mini is None:
+                self._stop_evt.wait(0.1)
+                continue
+            try:
+                frame = self._mini.media.get_frame()
+                if frame is not None:
+                    received_ts = time.time()
+                    width = self.cfg.video_width
+                    if width > 0 and frame.shape[1] > width:
+                        height = max(1, round(frame.shape[0] * width / frame.shape[1]))
+                        frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
+                    with self._lock:
+                        self._frame, self._frame_received_ts = frame, received_ts
+                else:
+                    self._stop_evt.wait(0.005)
+            except Exception:
+                log.debug("camera read failed", exc_info=True)
+                self._stop_evt.wait(0.1)
+
+    def latest_frame_sample(self) -> tuple[np.ndarray | None, float]:
+        """Frame and local reception time (not sensor exposure time), without blocking."""
+        with self._lock:
+            if time.time() - self._frame_received_ts > 0.5:
+                return None, self._frame_received_ts
+            return self._frame, self._frame_received_ts
+
     def latest_frame(self) -> np.ndarray | None:
-        if not self._media_ok or self._mini is None:
-            return None
-        try:
-            return self._mini.media.get_frame()
-        except Exception:  # noqa: BLE001
-            return None
+        return self.latest_frame_sample()[0]

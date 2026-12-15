@@ -12,6 +12,7 @@ speed:
   head_deg_s: 60
   head_deg_s2: 240
 control_hz: 50
+video_width: 640  # client-side cache/GUI/tracking; robot still transmits 1280x720 at 30 fps
 # switch ONLY the body motor off after this long without motion (stops it hunting/shaking);
 # it is re-enabled at its present angle before the next move. 0 = disabled.
 body_relax_after_s: 1.0

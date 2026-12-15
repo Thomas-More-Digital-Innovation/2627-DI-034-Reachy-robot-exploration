@@ -11,7 +11,7 @@ import sys
 import threading
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Protocol
 
 import uvicorn
 from fastapi import FastAPI
@@ -24,10 +24,17 @@ from reachy_assistant.api.routes import build_router
 from reachy_assistant.config import REPO_ROOT, Settings, load_settings
 from reachy_assistant.robot.fake import FakeRobotController
 from reachy_assistant.robot.types import RobotController
+from reachy_assistant.vision.fakes import FakeEnroller, FakeFaceEngine, FakeGallery
+from reachy_assistant.vision.worker import VisionWorker
 from reachy_assistant.voice.fakes import FakeLLM, FakeSTT, FakeTTS
 from reachy_assistant.voice.pipeline import VoicePipeline
 
 logger = logging.getLogger(__name__)
+
+
+class _FollowLifecycle(Protocol):
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
 
 
 def create_app(
@@ -35,15 +42,29 @@ def create_app(
     settings: Settings,
     pipeline: VoicePipeline | None = None,
     hub: EventHub | None = None,
+    vision: VisionWorker | None = None,
+    *,
+    follow: _FollowLifecycle | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
-    effective_hub = hub if hub is not None else (pipeline.hub if pipeline is not None else None)
+    if hub is not None:
+        effective_hub: EventHub | None = hub
+    elif pipeline is not None:
+        effective_hub = pipeline.hub
+    elif vision is not None:
+        effective_hub = vision.hub
+    else:
+        effective_hub = None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         controller.start()
         if effective_hub is not None:
             effective_hub.bind(asyncio.get_running_loop())
+        if follow is not None:
+            follow.start()
+        if vision is not None:
+            vision.start()
 
         warmup_task: asyncio.Task[None] | None = None
         if pipeline is not None:
@@ -73,9 +94,14 @@ def create_app(
                     await warmup_task
             if pipeline is not None:
                 await pipeline.close()
+            if vision is not None:
+                vision.stop()
+            if follow is not None:
+                follow.stop()
             controller.shutdown()
 
     app = FastAPI(title="Reachy Assistant", version=__version__, lifespan=lifespan)
+    app.state.vision = vision
 
     app.add_middleware(
         CORSMiddleware,
@@ -91,6 +117,7 @@ def create_app(
             settings.robot.limits.model_dump(),
             pipeline=pipeline,
             hub=effective_hub,
+            vision=vision,
         )
     )
 
@@ -296,6 +323,40 @@ def _maybe_cloned_tts(settings: Settings, glossary: Any, tagger: Any) -> Any:
     return cloned
 
 
+def _build_vision_worker(
+    controller: RobotController,
+    hub: EventHub,
+) -> VisionWorker | None:
+    if os.environ.get("REACHY_FAKE_VISION") == "1":
+        logger.info("Using fake vision engines (REACHY_FAKE_VISION=1)")
+        return VisionWorker(
+            controller=controller,
+            engine=FakeFaceEngine(),
+            gallery=FakeGallery(),
+            hub=hub,
+            on_target=None,
+            enroller_factory=FakeEnroller,
+        )
+
+    try:
+        faces_mod = importlib.import_module("reachy_assistant.vision.faces")
+        gallery_mod = importlib.import_module("reachy_assistant.vision.gallery")
+        enroll_mod = importlib.import_module("reachy_assistant.vision.enroll")
+        engine = faces_mod.OpenCVFaceEngine()
+        gallery = gallery_mod.TeacherGallery()
+    except Exception as exc:
+        logger.error("Could not load vision engines (%s); running without vision routes.", exc)
+        return None
+
+    return VisionWorker(
+        controller=controller,
+        engine=engine,
+        gallery=gallery,
+        hub=hub,
+        enroller_factory=enroll_mod.Enroller,
+    )
+
+
 def main() -> None:
     """CLI entry point for reachy-assistant."""
     logging.basicConfig(level=logging.INFO)
@@ -318,7 +379,20 @@ def main() -> None:
 
     hub = EventHub()
     pipeline = _build_voice_pipeline(controller, settings, hub)
-    app = create_app(controller, settings, pipeline=pipeline, hub=hub)
+    vision = _build_vision_worker(controller, hub)
+    follow: _FollowLifecycle | None = None
+    if vision is not None:
+        try:
+            follow_mod = importlib.import_module("reachy_assistant.vision.follow")
+        except ImportError as exc:
+            logger.warning(
+                "Could not load follow controller (%s); running vision without follow motion.", exc
+            )
+        else:
+            follow_controller = follow_mod.FollowController(controller, limits=settings.robot.limits)
+            vision.on_target = follow_controller.on_target
+            follow = follow_controller
+    app = create_app(controller, settings, pipeline=pipeline, hub=hub, vision=vision, follow=follow)
     # Open browser connections (state WebSocket, MJPEG) never close by themselves. Without a
     # timeout uvicorn waits forever and the lifespan shutdown (safe sleep, then motors off)
     # never runs. After 2 s the connections are cancelled and the controller shuts down safely.

@@ -13,6 +13,7 @@ class Pose(BaseModel):
 
     body_yaw_deg: float = 0.0
     head_yaw_deg: float = 0.0
+    head_roll_deg: float = 0.0  # side-to-side tilt
     head_pitch_deg: float = 0.0  # positive = look down (SDK convention)
 
 
@@ -40,6 +41,7 @@ class LookRequest(BaseModel):
     body_yaw_deg: float | None = None
     head_yaw_deg: float | None = None
     head_pitch_deg: float | None = None
+    head_roll_deg: float | None = None
 
 
 class NudgeRequest(BaseModel):

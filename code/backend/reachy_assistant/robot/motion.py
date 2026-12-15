@@ -116,6 +116,12 @@ class PoseLimiter:
             lo=config.limits.head_pitch_deg[0],
             hi=config.limits.head_pitch_deg[1],
         )
+        self.head_roll = AxisLimiter(
+            max_vel=min(20.0, config.speed.head_deg_s),
+            max_acc=min(80.0, config.speed.head_deg_s2),
+            lo=config.limits.head_roll_deg[0],
+            hi=config.limits.head_roll_deg[1],
+        )
         self._down_curve = sorted(config.limits.head_down_vs_yaw)
 
     def max_down(self, head_yaw: float) -> float:
@@ -139,7 +145,8 @@ class PoseLimiter:
 
     def _couple_target(self) -> None:
         """Sideways + down hits the body: lower the pitch target to what the yaw target allows."""
-        cap = self.max_down(self.head_yaw.target)
+        # A rolled head lowers one side: reserve clearance before tilting.
+        cap = self.max_down(self.head_yaw.target) - abs(self.head_roll.target)
         if self.head_pitch.target > cap:
             self.head_pitch.target = cap
 
@@ -150,6 +157,8 @@ class PoseLimiter:
             self.head_yaw.set_target(req.head_yaw_deg)
         if req.head_pitch_deg is not None:
             self.head_pitch.set_target(req.head_pitch_deg)
+        if req.head_roll_deg is not None:
+            self.head_roll.set_target(req.head_roll_deg)
         self._couple_target()
 
     def nudge(self, req: NudgeRequest) -> None:
@@ -163,27 +172,49 @@ class PoseLimiter:
 
     def step(self, dt: float) -> Pose:
         body = self.body_yaw.step(dt)
+        # Limit the roll target to the clearance available NOW. This lets the
+        # head lift first without abruptly zeroing a moving roll axis.
+        roll_target = self.head_roll.target
+        clearance = max(0.0, self.max_down(self.head_yaw.value) - self.head_pitch.value)
+        self.head_roll.set_target(max(-clearance, min(clearance, roll_target)))
+        roll = self.head_roll.step(dt)
+        self.head_roll.set_target(roll_target)
         pitch = self.head_pitch.step(dt)
         # Mid-move safety: don't let the head turn further sideways than the CURRENT down pitch
         # allows. Hold yaw (brake) until the pitch has come up far enough, then continue.
         prev_yaw = self.head_yaw.value
         yaw = self.head_yaw.step(dt)
-        if pitch > self.max_down(yaw) and abs(yaw) > abs(prev_yaw):
+        if pitch > self.max_down(yaw) - abs(roll) and abs(yaw) > abs(prev_yaw):
             self.head_yaw.value = prev_yaw
             self.head_yaw.velocity = 0.0
             yaw = prev_yaw
         # Backstop (should not trigger when targets are coupled): never exceed the curve.
-        cap = self.max_down(yaw)
+        cap = self.max_down(yaw) - abs(roll)
         if pitch > cap:
             self.head_pitch.value = pitch = cap
             self.head_pitch.velocity = min(self.head_pitch.velocity, 0.0)
-        return Pose(body_yaw_deg=body, head_yaw_deg=yaw, head_pitch_deg=pitch)
+        return Pose(body_yaw_deg=body, head_yaw_deg=yaw, head_pitch_deg=pitch, head_roll_deg=roll)
+
+    def step_with_expression(self, dt: float, yaw_deg: float, pitch_deg: float) -> Pose:
+        """Compose gestures before limiting, preserving the caller's aiming target."""
+        aim = self.target()
+        try:
+            self.set_target(
+                LookRequest(
+                    head_yaw_deg=aim.head_yaw_deg + yaw_deg,
+                    head_pitch_deg=aim.head_pitch_deg + pitch_deg,
+                )
+            )
+            return self.step(dt)
+        finally:
+            self.set_target(LookRequest(**aim.model_dump()))
 
     def target(self) -> Pose:
         return Pose(
             body_yaw_deg=self.body_yaw.target,
             head_yaw_deg=self.head_yaw.target,
             head_pitch_deg=self.head_pitch.target,
+            head_roll_deg=self.head_roll.target,
         )
 
     def present(self) -> Pose:
@@ -191,6 +222,7 @@ class PoseLimiter:
             body_yaw_deg=self.body_yaw.value,
             head_yaw_deg=self.head_yaw.value,
             head_pitch_deg=self.head_pitch.value,
+            head_roll_deg=self.head_roll.value,
         )
 
     def freeze(self) -> None:
@@ -198,7 +230,7 @@ class PoseLimiter:
 
         Zeroing the velocity instantly would be a step in speed, which shakes the robot.
         """
-        for axis in (self.body_yaw, self.head_yaw, self.head_pitch):
+        for axis in (self.body_yaw, self.head_yaw, self.head_pitch, self.head_roll):
             v = axis.velocity
             stop_dist = v * v / (2.0 * axis.max_acc) if axis.max_acc > 0 else 0.0
             axis.target = axis._clamp(axis.value + math.copysign(stop_dist, v))
@@ -215,3 +247,7 @@ class PoseLimiter:
         self.head_pitch.value = float(pose.head_pitch_deg)
         self.head_pitch.target = float(pose.head_pitch_deg)
         self.head_pitch.velocity = 0.0
+
+        self.head_roll.value = float(pose.head_roll_deg)
+        self.head_roll.target = float(pose.head_roll_deg)
+        self.head_roll.velocity = 0.0

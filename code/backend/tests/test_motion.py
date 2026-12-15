@@ -146,3 +146,23 @@ def test_moves_never_enter_the_forbidden_zone_midway() -> None:
         assert p.head_pitch_deg <= limiter.max_down(p.head_yaw_deg) + 1e-9
     assert limiter.present().head_yaw_deg == 45.0
     assert limiter.present().head_pitch_deg == 0.0
+
+
+def test_roll_obeys_motion_limits_and_lifts_head_before_tilting() -> None:
+    config = _make_config()
+    limiter = PoseLimiter(config)
+    limiter.reset(Pose(head_pitch_deg=15))
+    limiter.set_target(LookRequest(head_yaw_deg=12, head_pitch_deg=15, head_roll_deg=30))
+    assert limiter.target().head_roll_deg == 10
+    previous_roll, velocity = 0.0, 0.0
+    for _ in range(400):
+        pose = limiter.step(0.02)
+        assert abs(pose.head_roll_deg) <= 10
+        assert pose.head_pitch_deg + abs(pose.head_roll_deg) <= limiter.max_down(pose.head_yaw_deg) + 1e-6
+        v = (pose.head_roll_deg - previous_roll) / 0.02
+        assert abs(v) <= limiter.head_roll.max_vel + 1e-6
+        assert abs(v - velocity) / 0.02 <= limiter.head_roll.max_acc + 1e-6
+        previous_roll, velocity = pose.head_roll_deg, v
+    assert abs(pose.head_roll_deg - 10) < 0.01
+    limiter.reset(Pose())
+    assert limiter.present().head_roll_deg == limiter.target().head_roll_deg == 0

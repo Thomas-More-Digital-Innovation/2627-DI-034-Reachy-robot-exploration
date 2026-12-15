@@ -1,8 +1,13 @@
 import type {
+  FollowMode,
   HealthResponse,
   LookRequest,
   NudgeRequest,
   RobotState,
+  TeacherInfo,
+  VisionEnrollRequest,
+  VisionEnrollResponse,
+  VisionStatus,
   VoiceCancelResponse,
   VoiceListenResponse,
   VoicePttStartResponse,
@@ -65,7 +70,16 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(detail, res.status)
   }
 
-  return (await res.json()) as T
+  if (res.status === 204) {
+    return undefined as T
+  }
+
+  const text = await res.text()
+  if (text.length === 0) {
+    return undefined as T
+  }
+
+  return JSON.parse(text) as T
 }
 
 export function getHealth(): Promise<HealthResponse> {
@@ -180,4 +194,39 @@ export function uploadVoiceReference(audio: Blob): Promise<VoiceReferenceInfo> {
 
 export function deleteVoiceReference(): Promise<VoiceReferenceInfo> {
   return apiRequest<VoiceReferenceInfo>('/api/voice/reference', { method: 'DELETE' })
+}
+
+export function getVisionStatus(): Promise<VisionStatus> {
+  return apiRequest<VisionStatus>('/api/vision/status', { method: 'GET' })
+}
+
+export function setVisionMode(mode: FollowMode): Promise<VisionStatus> {
+  return apiRequest<VisionStatus>('/api/vision/mode', {
+    method: 'POST',
+    body: JSON.stringify({ mode }),
+  })
+}
+
+export function enrollVisionTeacher(
+  request: VisionEnrollRequest,
+): Promise<VisionEnrollResponse> {
+  return apiRequest<VisionEnrollResponse>('/api/vision/enroll', {
+    method: 'POST',
+    body: JSON.stringify(request),
+  })
+}
+
+export function cancelVisionEnroll(): Promise<void> {
+  return apiRequest<void>('/api/vision/enroll/cancel', { method: 'POST' })
+}
+
+export function getVisionTeachers(): Promise<TeacherInfo[]> {
+  return apiRequest<TeacherInfo[]>('/api/vision/teachers', { method: 'GET' })
+}
+
+export function deleteVisionTeacher(name: string): Promise<void> {
+  return apiRequest<void>(
+    `/api/vision/teachers/${encodeURIComponent(name)}`,
+    { method: 'DELETE' },
+  )
 }
