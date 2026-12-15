@@ -178,3 +178,49 @@ def test_speaker_volume_get_and_set() -> None:
         assert client.post("/api/robot/volume", json={"volume": 35}).json() == {"volume": 35}
         assert client.get("/api/robot/volume").json() == {"volume": 35}
         assert client.post("/api/robot/volume", json={"volume": 150}).status_code == 422
+
+
+def test_voice_listen_route_toggles_hands_free() -> None:
+    from reachy_assistant.voice.listener import TurnDetector
+
+    class _VAD:
+        frame_samples = 512
+
+        def probability(self, frame: np.ndarray) -> float:
+            return 0.0
+
+        def reset(self) -> None:
+            pass
+
+    class _Turn:
+        def completion_probability(self, pcm: np.ndarray) -> float:
+            return 1.0
+
+    settings = _make_settings()
+    controller = FakeRobotController(settings.robot, wake_seconds=0.02, sleep_seconds=0.02)
+    hub = EventHub()
+    pipeline = VoicePipeline(
+        controller,
+        FakeSTT(),
+        FakeLLM(),
+        FakeTTS(),
+        settings.voice,
+        hub,
+        detector=TurnDetector(_VAD(), _Turn()),
+    )
+    app = create_app(controller, settings, pipeline=pipeline, hub=hub)
+
+    with TestClient(app) as client:
+        state = client.get("/api/voice/state").json()
+        assert state["listening"] is False
+        assert state["hands_free_available"] is True
+
+        r_on = client.post("/api/voice/listen", json={"enabled": True})
+        assert r_on.status_code == 200
+        assert r_on.json() == {"state": "idle", "listening": True}
+        assert client.get("/api/voice/state").json()["listening"] is True
+
+        r_off = client.post("/api/voice/listen", json={"enabled": False})
+        assert r_off.json() == {"state": "idle", "listening": False}
+
+        assert client.post("/api/voice/listen", json={}).status_code == 422

@@ -44,17 +44,29 @@ class Endpoint(BaseModel):
 
 
 class STTConfig(BaseModel):
-    model: str = "large-v3-turbo"
+    # "speaches": Whisper on the Speaches server (endpoint "speaches"); "local": faster-whisper in-process
+    engine: Literal["speaches", "local"] = "speaches"
+    model: str = "Systran/faster-whisper-large-v3"
     device: str = "cuda"
     compute_type: str = "int8_float16"
-    language: str = "nl"
+    language: str = "nl"  # "auto" = detect per turn (Speaches engine), limited to `languages`
+    languages: list[str] = ["nl", "en"]  # first one is the fallback
     initial_prompt: str = ""
 
 
 class TTSConfig(BaseModel):
     # "xtts": the teacher's cloned voice (needs `uv sync --extra xtts` + a recorded reference);
     # falls back to "piper" automatically when either is missing
-    engine: Literal["piper", "xtts"] = "piper"
+    # "supertonic": Supertonic 3 speaks Dutch AND the English terms in one voice (endpoint "supertonic");
+    # "speaches": Piper (nl) + Kokoro (en terms) on the Speaches server (endpoint "speaches")
+    engine: Literal["supertonic", "speaches", "piper", "xtts"] = "supertonic"
+    supertonic_voice: str = "M1"  # built-in voices: M1-M5, F1-F5
+    nl_model: str = "speaches-ai/piper-nl_BE-nathalie-medium"
+    nl_voice: str = "nathalie"
+    # Kokoro on Speaches: whole English replies (and the English terms for engine "speaches")
+    en_model: str = "speaches-ai/Kokoro-82M-v1.0-ONNX"
+    en_voice: str = "am_michael"
+    sample_rate: int = 24000  # both voices are resampled to this before blending
     reference: str = "../code/.voices/reference/user.wav"  # relative to the config dir
     pronunciations: str = "pronunciations.yaml"  # relative to the config dir
     voice: str = "nl_BE-nathalie-medium"
@@ -66,6 +78,35 @@ class TTSConfig(BaseModel):
     tagger_timeout_s: float = 0.8
 
 
+class DenoiseConfig(BaseModel):
+    enabled: bool = True  # DeepFilterNet3 on the mic audio
+    atten_lim_db: float = 100.0  # max noise attenuation; lower keeps more background (less artefacts)
+    stt_on_denoised: bool = True  # False: Whisper hears the raw audio, denoising only feeds VAD/turn
+
+
+class VADConfig(BaseModel):
+    threshold: float = 0.5
+    neg_threshold: float = 0.35
+    min_speech_ms: int = 200
+    pre_roll_ms: int = 300
+
+
+class TurnConfig(BaseModel):
+    model: str = "../code/.models/smart-turn-v3.2-cpu.onnx"  # relative to the config dir; downloaded
+    threshold: float = 0.5
+    silence_ms: int = 250  # pause before Smart Turn is asked
+    max_silence_ms: int = 2000  # pause that always ends the turn
+    max_turn_s: float = 30.0
+
+
+class ListenConfig(BaseModel):
+    hands_free: bool = False  # start in hands-free mode (toggle in the GUI); push-to-talk always works
+    barge_in: bool = False  # speech while the robot talks interrupts it (needs good echo cancellation)
+    denoise: DenoiseConfig = DenoiseConfig()
+    vad: VADConfig = VADConfig()
+    turn: TurnConfig = TurnConfig()
+
+
 class LLMGenConfig(BaseModel):
     max_tokens: int = 160
     temperature: float = 0.6
@@ -75,11 +116,19 @@ class LLMGenConfig(BaseModel):
 class PersonaConfig(BaseModel):
     name: str = "Reachy"
     system_prompt: str = "Je bent een behulpzame klasassistent. Antwoord kort in het Nederlands."
+    # added for a turn in that language (key = STT language code); the reply is spoken in that language
+    reply_language_prompts: dict[str, str] = {
+        "en": (
+            "The user is speaking English. Answer in natural spoken English, with the same personality and "
+            "style rules as above (no markdown, no lists, no emoji, no code)."
+        ),
+    }
 
 
 class VoiceConfig(BaseModel):
     stt: STTConfig = STTConfig()
     tts: TTSConfig = TTSConfig()
+    listen: ListenConfig = ListenConfig()
     llm: LLMGenConfig = LLMGenConfig()
     persona: PersonaConfig = PersonaConfig()
 

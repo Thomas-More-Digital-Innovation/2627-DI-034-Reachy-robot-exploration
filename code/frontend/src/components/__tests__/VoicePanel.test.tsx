@@ -60,6 +60,13 @@ describe('VoicePanel', () => {
       if (url === '/api/voice/reset') {
         return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }))
       }
+      if (url === '/api/voice/listen') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ state: 'idle', listening: true }), {
+            status: 200,
+          }),
+        )
+      }
       return Promise.resolve(new Response('{}', { status: 200 }))
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -383,5 +390,160 @@ describe('VoicePanel', () => {
     expect(screen.queryByText('Message 5')).not.toBeInTheDocument()
     expect(screen.getByText('Message 6')).toBeInTheDocument()
     expect(screen.getByText('Message 55')).toBeInTheDocument()
+  })
+
+  it('hands-free toggle calls POST /api/voice/listen(true/false), updates label, and keeps PTT working', async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/voice/state') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ state: 'idle', history: [] }), {
+            status: 200,
+          }),
+        )
+      }
+      if (url === '/api/voice/listen') {
+        const body = JSON.parse(String(init?.body)) as { enabled: boolean }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ state: 'idle', listening: body.enabled }),
+            { status: 200 },
+          ),
+        )
+      }
+      if (url === '/api/voice/ptt/start') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ state: 'listening' }), { status: 200 }),
+        )
+      }
+      if (url === '/api/voice/ptt/stop') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ state: 'thinking', turn_id: 'turn-2' }),
+            { status: 200 },
+          ),
+        )
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+
+    const { subscribe, emit } = createWsBus()
+    render(<VoicePanel subscribe={subscribe} />)
+
+    // Missing `listening` field in GET /api/voice/state defaults to off
+    const toggle = screen.getByRole('switch', { name: 'Hands-free' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(
+      screen.getByRole('button', { name: 'Hold to talk (Space)' }),
+    ).toBeInTheDocument()
+
+    // Toggle on -> POST /api/voice/listen { enabled: true }
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/voice/listen',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: true }),
+      }),
+    )
+    const handsFreePttBtn = screen.getByRole('button', {
+      name: 'Listening… just talk',
+    })
+    expect(handsFreePttBtn).toHaveClass('voice-ptt-btn--handsfree')
+
+    // PTT still works while hands-free is on
+    fireEvent.pointerDown(handsFreePttBtn, { button: 0 })
+    await waitFor(() => {
+      expect(callsFor('/api/voice/ptt/start')).toHaveLength(1)
+    })
+    fireEvent.pointerUp(handsFreePttBtn)
+    await waitFor(() => {
+      expect(callsFor('/api/voice/ptt/stop')).toHaveLength(1)
+    })
+
+    // Return to idle, then toggle off -> POST /api/voice/listen { enabled: false }
+    emit({ type: 'voice_state', state: 'idle' })
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-checked', 'false')
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/voice/listen',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: false }),
+      }),
+    )
+    expect(
+      screen.getByRole('button', { name: 'Hold to talk (Space)' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows speaking indicator on vad events and resets it when listening turns off', async () => {
+    const { subscribe, emit } = createWsBus()
+    render(<VoicePanel subscribe={subscribe} />)
+
+    emit({ type: 'voice_listen', enabled: true })
+    const toggle = screen.getByRole('switch', { name: 'Hands-free' })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+    const pttBtn = screen.getByRole('button', { name: 'Listening… just talk' })
+    expect(pttBtn).not.toHaveClass('voice-ptt-btn--user-speaking')
+
+    emit({ type: 'vad', speech: true })
+    expect(pttBtn).toHaveClass('voice-ptt-btn--user-speaking')
+
+    emit({ type: 'vad', speech: false })
+    expect(pttBtn).not.toHaveClass('voice-ptt-btn--user-speaking')
+
+    // Turn speaking back on, then turn listening off -> speaking resets
+    emit({ type: 'vad', speech: true })
+    expect(pttBtn).toHaveClass('voice-ptt-btn--user-speaking')
+
+    emit({ type: 'voice_listen', enabled: false })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    const idleBtn = screen.getByRole('button', { name: 'Hold to talk (Space)' })
+    expect(idleBtn).not.toHaveClass('voice-ptt-btn--user-speaking')
+  })
+
+  it('initialises hands-free toggle from GET /api/voice/state listening field and surfaces errors', async () => {
+    fetchMock.mockImplementation((url: string) => {
+      if (url === '/api/voice/state') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ state: 'idle', history: [], listening: true }),
+            { status: 200 },
+          ),
+        )
+      }
+      if (url === '/api/voice/listen') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: 'VAD unavailable' }), {
+            status: 503,
+            statusText: 'Service Unavailable',
+          }),
+        )
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }))
+    })
+
+    const { subscribe } = createWsBus()
+    render(<VoicePanel subscribe={subscribe} />)
+
+    const toggle = screen.getByRole('switch', { name: 'Hands-free' })
+    await waitFor(() => {
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+    })
+    expect(
+      screen.getByRole('button', { name: 'Listening… just talk' }),
+    ).toBeInTheDocument()
+
+    // Error from POST /api/voice/listen appears via showError
+    fireEvent.click(toggle)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'VAD unavailable',
+    )
   })
 })

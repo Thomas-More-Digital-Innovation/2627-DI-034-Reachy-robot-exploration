@@ -1,13 +1,20 @@
 # Phase 2 voice settings (loaded into Settings.voice)
 stt:
-  model: large-v3-turbo          # faster-whisper model name
-  device: cuda                   # cuda | cpu
-  compute_type: int8_float16
-  language: nl
+  engine: speaches               # speaches = Whisper on the Speaches server (endpoints.yaml); local = in-process
+  model: Systran/faster-whisper-large-v3
+  device: cuda                   # local engine only: cuda | cpu
+  compute_type: int8_float16     # local engine only
+  language: auto                 # auto = detect per turn (nl/en); the reply follows that language
+  languages: [nl, en]            # allowed languages, first = fallback when Whisper detects something else
   # vocabulary hint: English tech terms that should be transcribed as-is
   initial_prompt: "Reachy, we bespreken React, Vue, Proxmox, Docker, Kubernetes, TypeScript en een pull request."
 tts:
-  engine: xtts                   # xtts = your cloned voice (see "My voice" in the GUI); piper = built-in voices
+  engine: supertonic             # supertonic = Supertonic 3 (Dutch + English terms, one voice); speaches = Piper + Kokoro; xtts = cloned voice; piper = local
+  supertonic_voice: M1           # M1-M5, F1-F5
+  nl_model: speaches-ai/piper-nl_BE-nathalie-medium
+  nl_voice: nathalie
+  en_model: speaches-ai/Kokoro-82M-v1.0-ONNX   # Kokoro (no Dutch): speaks whole English replies
+  en_voice: am_michael           # male, to match Supertonic M1
   reference: ../code/.voices/reference/user.wav
   pronunciations: pronunciations.yaml
   voice: nl_BE-nathalie-medium   # downloaded to code/.voices/ on first use
@@ -15,6 +22,21 @@ tts:
   glossary: glossary.yaml        # rule-based fallback + dutch_words overrides
   semantic_tagger: true          # LLM decides nl/en per sentence (endpoint "tagger"); rules if it is too slow
   tagger_timeout_s: 0.8
+listen:
+  hands_free: false              # start in hands-free mode (GUI toggle); push-to-talk always works
+  barge_in: false                # talking over the robot interrupts it (only with good echo cancellation)
+  denoise:
+    enabled: true                # DeepFilterNet3 on the mic before VAD / turn detection / STT
+    atten_lim_db: 100
+    stt_on_denoised: true
+  vad:                           # Silero VAD gate
+    threshold: 0.5
+    min_speech_ms: 200
+    pre_roll_ms: 300
+  turn:                          # Smart Turn v3.2 end-of-turn model
+    threshold: 0.5
+    silence_ms: 250              # pause before Smart Turn is asked
+    max_silence_ms: 2000         # pause that always ends the turn
 llm:
   max_tokens: 500
   temperature: 0.6

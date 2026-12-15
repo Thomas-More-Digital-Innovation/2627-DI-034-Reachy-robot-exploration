@@ -5,6 +5,7 @@ import {
   getVoiceState,
   resetVoice,
   sayVoice,
+  setVoiceListen,
   startVoicePtt,
   stopVoicePtt,
 } from './client'
@@ -58,6 +59,8 @@ export interface UseVoiceResult {
   available: boolean
   voiceState: VoiceState
   voiceReady: boolean
+  listening: boolean
+  userSpeaking: boolean
   transcript: TranscriptEntry[]
   metricsByTurn: Record<string, TurnMetrics>
   error: string | null
@@ -66,12 +69,15 @@ export interface UseVoiceResult {
   cancel: () => Promise<void>
   say: (text: string) => Promise<boolean>
   reset: () => Promise<void>
+  setListening: (enabled: boolean) => Promise<void>
 }
 
 export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
   const [available, setAvailable] = useState(true)
   const [voiceState, setVoiceState] = useState<VoiceState>('idle')
   const [voiceReady, setVoiceReady] = useState(false)
+  const [listening, setListeningState] = useState(false)
+  const [userSpeaking, setUserSpeaking] = useState(false)
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
   const [metricsByTurn, setMetricsByTurn] = useState<
     Record<string, TurnMetrics>
@@ -80,6 +86,7 @@ export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
 
   const errorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const receivedWsStateRef = useRef(false)
+  const receivedListenUpdateRef = useRef(false)
   const didResetRef = useRef(false)
 
   const showError = useCallback((message: string) => {
@@ -97,6 +104,13 @@ export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
     setVoiceState(next)
     if (next !== 'idle') {
       setVoiceReady(true)
+    }
+  }, [])
+
+  const applyListening = useCallback((next: boolean) => {
+    setListeningState(next)
+    if (!next) {
+      setUserSpeaking(false)
     }
   }, [])
 
@@ -120,6 +134,9 @@ export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
         setAvailable(true)
         if (!receivedWsStateRef.current && isVoiceState(res.state)) {
           applyVoiceState(res.state)
+        }
+        if (!receivedListenUpdateRef.current) {
+          applyListening(res.listening === true)
         }
         if (!didResetRef.current && Array.isArray(res.history)) {
           const loaded: TranscriptEntry[] = res.history
@@ -158,7 +175,7 @@ export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
     return () => {
       cancelled = true
     }
-  }, [applyVoiceState])
+  }, [applyVoiceState, applyListening])
 
   useEffect(() => {
     const handleMessage = (msg: StateWsMessage) => {
@@ -169,6 +186,13 @@ export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
           break
         case 'voice_ready':
           setVoiceReady(true)
+          break
+        case 'voice_listen':
+          receivedListenUpdateRef.current = true
+          applyListening(msg.enabled)
+          break
+        case 'vad':
+          setUserSpeaking(msg.speech)
           break
         case 'transcript':
           setTranscript((prev) => mergeTranscriptMessage(prev, msg))
@@ -195,7 +219,7 @@ export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
     }
 
     return subscribe(handleMessage)
-  }, [subscribe, applyVoiceState, showError])
+  }, [subscribe, applyVoiceState, applyListening, showError])
 
   const startPtt = useCallback(async () => {
     try {
@@ -261,10 +285,30 @@ export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
     }
   }, [showError])
 
+  const setListening = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const res = await setVoiceListen(enabled)
+        receivedListenUpdateRef.current = true
+        if (isVoiceState(res.state)) {
+          applyVoiceState(res.state)
+        }
+        if (typeof res.listening === 'boolean') {
+          applyListening(res.listening)
+        }
+      } catch (err) {
+        showError(getErrorMessage(err))
+      }
+    },
+    [applyVoiceState, applyListening, showError],
+  )
+
   return {
     available,
     voiceState,
     voiceReady,
+    listening,
+    userSpeaking,
     transcript,
     metricsByTurn,
     error,
@@ -273,5 +317,6 @@ export function useVoice(subscribe: StateWsSubscribe): UseVoiceResult {
     cancel,
     say,
     reset,
+    setListening,
   }
 }

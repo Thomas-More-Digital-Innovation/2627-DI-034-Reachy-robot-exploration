@@ -59,6 +59,12 @@ export interface VoiceHistoryEntry {
 export interface VoiceStateResponse {
   state: VoiceState
   history: VoiceHistoryEntry[]
+  listening?: boolean
+}
+
+export interface VoiceListenResponse {
+  state: VoiceState
+  listening: boolean
 }
 
 export interface VoicePttStartResponse {
@@ -127,6 +133,16 @@ export interface VoiceReadyWsMessage {
   type: 'voice_ready'
 }
 
+export interface VoiceListenWsMessage {
+  type: 'voice_listen'
+  enabled: boolean
+}
+
+export interface VadWsMessage {
+  type: 'vad'
+  speech: boolean
+}
+
 export type StateWsMessage =
   | RobotStateWsMessage
   | VoiceStateWsMessage
@@ -134,6 +150,8 @@ export type StateWsMessage =
   | TurnMetricsWsMessage
   | VoiceErrorWsMessage
   | VoiceReadyWsMessage
+  | VoiceListenWsMessage
+  | VadWsMessage
 
 export const POSE_LIMITS = {
   body_yaw_deg: { min: -90, max: 90 },

@@ -165,6 +165,10 @@ describe('useRobotState', () => {
         llm_endpoint: 'http://10.0.0.2:11434/v1',
       })
       ws.emitMessage({ type: 'voice_error', message: 'Mic busy' })
+      ws.emitMessage({ type: 'voice_listen', enabled: true })
+      ws.emitMessage({ type: 'vad', speech: true })
+      ws.emitMessage({ type: 'voice_listen', enabled: 'yes' })
+      ws.emitMessage({ type: 'vad', speech: 1 })
       ws.emitMessage({ type: 'unknown_type', foo: 'bar' })
       ws.emitMessage('not json')
     })
@@ -190,13 +194,15 @@ describe('useRobotState', () => {
         llm_endpoint: 'http://10.0.0.2:11434/v1',
       },
       { type: 'voice_error', message: 'Mic busy' },
+      { type: 'voice_listen', enabled: true },
+      { type: 'vad', speech: true },
     ])
 
     unsubscribe()
     act(() => {
       ws.emitMessage({ type: 'voice_state', state: 'idle' })
     })
-    expect(received).toHaveLength(5)
+    expect(received).toHaveLength(7)
 
     unmount()
   })

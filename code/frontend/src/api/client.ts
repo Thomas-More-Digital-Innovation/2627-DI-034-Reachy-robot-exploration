@@ -4,6 +4,7 @@ import type {
   NudgeRequest,
   RobotState,
   VoiceCancelResponse,
+  VoiceListenResponse,
   VoicePttStartResponse,
   VoicePttStopResponse,
   VoiceResetResponse,
@@ -133,6 +134,13 @@ export function sayVoice(request: VoiceSayRequest): Promise<VoiceSayResponse> {
 export function resetVoice(): Promise<VoiceResetResponse> {
   return apiRequest<VoiceResetResponse>('/api/voice/reset', {
     method: 'POST',
+  })
+}
+
+export function setVoiceListen(enabled: boolean): Promise<VoiceListenResponse> {
+  return apiRequest<VoiceListenResponse>('/api/voice/listen', {
+    method: 'POST',
+    body: JSON.stringify({ enabled }),
   })
 }
 

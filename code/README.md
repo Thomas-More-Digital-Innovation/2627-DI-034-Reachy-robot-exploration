@@ -15,6 +15,30 @@ REACHY_FAKE=1 uv run reachy-assistant   # simulated robot, no hardware
 uv run reachy-assistant                 # real robot (config/robot.yaml: host 10.42.0.1)
 ```
 
+## Speech pipeline
+
+```text
+mic 16 kHz ─► DeepFilterNet3 ─► Silero VAD ─► Smart Turn v3.2 ─► Whisper large-v3 ─► LLM ─► TTS ─► speaker
+              (native libdf)    (onnxruntime, CPU)                (Speaches, GPU, nl/en)
+
+TTS: Dutch answer  ─► Supertonic 3 (Dutch + the English terms, same voice; code/services/supertonic, GPU)
+     English answer ─► Kokoro (Speaches)      the reply language follows the language the user spoke
+```
+
+```bash
+# one-time: Speaches server (STT + TTS) on the laptop GPU, models download on first start
+docker compose -f services/speaches/docker-compose.yml up -d
+# Supertonic 3 TTS on the GPU (127.0.0.1:8001); keep it running next to the backend
+uv run --project services/supertonic python services/supertonic/serve.py
+# one-time: DeepFilterNet3 native library + model (needs cargo); without it the mic audio is not denoised
+./scripts/build-deepfilter.sh
+```
+
+Silero VAD and Smart Turn download themselves to `code/.models/` on first use. Settings live in
+`config/voice.yaml` (`stt`, `tts`, `listen`) and the Speaches URL in `config/endpoints.yaml`.
+Hands-free mode is a toggle in the GUI; push-to-talk keeps working. Dutch-conjugated English verbs
+("merget", "gecommit") are spoken in English ("merged", "committed").
+
 For GUI development, run `npm run dev` in `frontend/` (port 5173, proxies `/api` and `/ws` to 8100).
 
 ## Checks

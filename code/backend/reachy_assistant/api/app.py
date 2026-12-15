@@ -61,6 +61,8 @@ def create_app(
                         logger.exception("STT warmup failed")
 
                 warmup_task = asyncio.create_task(_run_warmup())
+            if settings.voice.listen.hands_free:
+                await pipeline.set_listening(True)
 
         try:
             yield
@@ -70,7 +72,7 @@ def create_app(
                 with contextlib.suppress(asyncio.CancelledError):
                     await warmup_task
             if pipeline is not None:
-                await pipeline.cancel()
+                await pipeline.close()
             controller.shutdown()
 
     app = FastAPI(title="Reachy Assistant", version=__version__, lifespan=lifespan)
@@ -116,36 +118,19 @@ def _build_voice_pipeline(
         )
 
     try:
-        stt_mod = importlib.import_module("reachy_assistant.voice.stt")
+        stt = _build_stt(settings)
         llm_mod = importlib.import_module("reachy_assistant.voice.llm")
-        tts_mod = importlib.import_module("reachy_assistant.voice.tts")
-        stt = stt_mod.WhisperSTT(settings.voice.stt)
         llm = llm_mod.ChatLLM(
             settings.endpoints["llm"],
             settings.endpoints.get("llm_fallback"),
             settings.voice.llm,
         )
-        tts = tts_mod.PiperTTS(settings.voice.tts)
-        if settings.voice.tts.voice_en:
-            from reachy_assistant.voice.bilingual import BilingualTTS, Glossary
-
-            tts_cfg = settings.voice.tts
-            tts_en = tts_mod.PiperTTS(tts_cfg.model_copy(update={"voice": tts_cfg.voice_en}))
-            glossary = Glossary.load(settings.config_dir / tts_cfg.glossary)
-            logger.info("bilingual TTS: %d English terms, voice %s", len(glossary.terms), tts_cfg.voice_en)
-            tagger = None
-            if tts_cfg.semantic_tagger and "tagger" in settings.endpoints:
-                from reachy_assistant.voice.tagger import SemanticTagger
-
-                tagger = SemanticTagger(settings.endpoints["tagger"], timeout_s=tts_cfg.tagger_timeout_s)
-                threading.Thread(target=tagger.warmup, name="tagger-warmup", daemon=True).start()
-            tts = BilingualTTS(tts, tts_en, glossary, tagger)
-            if tts_cfg.engine == "xtts":
-                tts = _maybe_cloned_tts(settings, glossary, tagger) or tts
+        tts, reply_tts = _build_tts(settings)
     except Exception as exc:
         logger.error("Could not load voice engines (%s); running without voice routes.", exc)
         return None
 
+    detector, ptt_denoiser = _build_listener(settings)
     return VoicePipeline(
         controller=controller,
         stt=stt,
@@ -153,7 +138,134 @@ def _build_voice_pipeline(
         tts=tts,
         voice_cfg=settings.voice,
         hub=hub,
+        detector=detector,
+        ptt_denoiser=ptt_denoiser,
+        reply_tts=reply_tts,
     )
+
+
+def _speaches_url(settings: Settings) -> str:
+    if "speaches" not in settings.endpoints:
+        raise KeyError("endpoint 'speaches' missing in endpoints.yaml")
+    return settings.endpoints["speaches"].url
+
+
+def _build_stt(settings: Settings) -> Any:
+    cfg = settings.voice.stt
+    if cfg.engine == "speaches":
+        from reachy_assistant.voice.speaches import SpeachesSTT
+
+        url = _speaches_url(settings)
+        logger.info("STT: %s on Speaches (%s)", cfg.model, url)
+        return SpeachesSTT(
+            url, cfg.model, language=cfg.language, prompt=cfg.initial_prompt, languages=cfg.languages
+        )
+    stt_mod = importlib.import_module("reachy_assistant.voice.stt")
+    return stt_mod.WhisperSTT(cfg)
+
+
+def _build_tts(settings: Settings) -> tuple[Any, dict[str, Any]]:
+    """The answer voice, and the voices for replies in another language ({"en": Kokoro})."""
+    from reachy_assistant.voice.bilingual import BilingualTTS, Glossary
+
+    tts_cfg = settings.voice.tts
+    glossary = Glossary.load(settings.config_dir / tts_cfg.glossary)
+    tagger = None
+    if tts_cfg.semantic_tagger and "tagger" in settings.endpoints:
+        from reachy_assistant.voice.tagger import SemanticTagger
+
+        tagger = SemanticTagger(settings.endpoints["tagger"], timeout_s=tts_cfg.tagger_timeout_s)
+        threading.Thread(target=tagger.warmup, name="tagger-warmup", daemon=True).start()
+
+    kokoro: Any = None
+    if "speaches" in settings.endpoints and tts_cfg.engine in ("supertonic", "speaches"):
+        from reachy_assistant.voice.speaches import SpeachesTTS
+
+        kokoro = SpeachesTTS(
+            _speaches_url(settings), tts_cfg.en_model, tts_cfg.en_voice, sample_rate=tts_cfg.sample_rate
+        )
+        threading.Thread(target=kokoro.warmup, name="tts-en-warmup", daemon=True).start()
+    reply_tts = {"en": kokoro} if kokoro is not None else {}
+
+    if tts_cfg.engine == "supertonic":
+        from reachy_assistant.voice.supertonic import SupertonicTTS
+
+        if "supertonic" not in settings.endpoints:
+            raise KeyError("endpoint 'supertonic' missing in endpoints.yaml")
+        url = settings.endpoints["supertonic"].url
+        st_nl = SupertonicTTS(url, tts_cfg.supertonic_voice, "nl", sample_rate=tts_cfg.sample_rate)
+        threading.Thread(target=st_nl.warmup, name="tts-nl-warmup", daemon=True).start()
+        logger.info(
+            "TTS: Supertonic %s nl + en terms (%s); English replies: %s/%s",
+            tts_cfg.supertonic_voice,
+            url,
+            tts_cfg.en_model,
+            tts_cfg.en_voice,
+        )
+        return BilingualTTS(st_nl, st_nl.for_lang("en"), glossary, tagger), reply_tts
+
+    if tts_cfg.engine == "speaches":
+        from reachy_assistant.voice.speaches import SpeachesTTS
+
+        url = _speaches_url(settings)
+        nl = SpeachesTTS(url, tts_cfg.nl_model, tts_cfg.nl_voice, sample_rate=tts_cfg.sample_rate)
+        threading.Thread(target=nl.warmup, name="tts-nl-warmup", daemon=True).start()
+        logger.info(
+            "TTS: %s (nl) + %s/%s (en) on Speaches (%s)",
+            tts_cfg.nl_model,
+            tts_cfg.en_model,
+            tts_cfg.en_voice,
+            url,
+        )
+        return BilingualTTS(nl, kokoro, glossary, tagger), reply_tts
+
+    tts_mod = importlib.import_module("reachy_assistant.voice.tts")
+    tts: Any = tts_mod.PiperTTS(tts_cfg)
+    if tts_cfg.voice_en:
+        tts_en = tts_mod.PiperTTS(tts_cfg.model_copy(update={"voice": tts_cfg.voice_en}))
+        logger.info("bilingual TTS: %d English terms, voice %s", len(glossary.terms), tts_cfg.voice_en)
+        tts = BilingualTTS(tts, tts_en, glossary, tagger)
+    if tts_cfg.engine == "xtts":
+        tts = _maybe_cloned_tts(settings, glossary, tagger) or tts
+    return tts, {"en": tts.en} if getattr(tts, "en", None) is not None else {}
+
+
+def _build_listener(settings: Settings) -> tuple[Any, Any]:
+    """Hands-free turn detector (DeepFilterNet3 -> Silero VAD -> Smart Turn v3.2) and the PTT denoiser.
+    Missing pieces degrade gracefully: no denoiser -> raw audio; no VAD/turn model -> push-to-talk only."""
+    cfg = settings.voice.listen
+    from reachy_assistant.voice.denoise import load_denoiser
+
+    ptt_denoiser = load_denoiser(cfg.denoise.enabled, cfg.denoise.atten_lim_db)
+    try:
+        from reachy_assistant.voice.listener import ListenParams, TurnDetector
+        from reachy_assistant.voice.turn import SmartTurn
+        from reachy_assistant.voice.vad import SileroVAD
+
+        turn_model = (settings.config_dir / cfg.turn.model).resolve()
+        params = ListenParams(
+            vad_threshold=cfg.vad.threshold,
+            vad_neg_threshold=cfg.vad.neg_threshold,
+            min_speech_ms=cfg.vad.min_speech_ms,
+            pre_roll_ms=cfg.vad.pre_roll_ms,
+            silence_ms=cfg.turn.silence_ms,
+            turn_threshold=cfg.turn.threshold,
+            max_silence_ms=cfg.turn.max_silence_ms,
+            max_turn_s=cfg.turn.max_turn_s,
+        )
+        smart_turn = SmartTurn(turn_model)
+        threading.Thread(target=smart_turn.warmup, name="smart-turn-warmup", daemon=True).start()
+        detector = TurnDetector(
+            SileroVAD(),
+            smart_turn,
+            params,
+            denoiser=load_denoiser(cfg.denoise.enabled, cfg.denoise.atten_lim_db),
+        )
+        logger.info("hands-free: denoise=%s, Silero VAD, Smart Turn %s", cfg.denoise.enabled, turn_model.name)
+    except Exception as exc:
+        logger.error("hands-free listening unavailable (%s); push-to-talk only", exc)
+        detector = None
+    return detector, ptt_denoiser
 
 
 def _maybe_cloned_tts(settings: Settings, glossary: Any, tagger: Any) -> Any:

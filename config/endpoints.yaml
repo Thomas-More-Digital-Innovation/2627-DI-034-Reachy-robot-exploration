@@ -11,3 +11,13 @@ tagger:
   url: http://10.19.10.231:11434
   api_style: ollama
   model: qwen3.8:27b
+# Speaches speech server (code/services/speaches): Whisper STT + Piper/Kokoro TTS
+speaches:
+  url: http://127.0.0.1:8000
+  api_style: openai
+  model: ""
+# Supertonic 3 TTS (code/services/supertonic): Dutch voice + English terms
+supertonic:
+  url: http://127.0.0.1:8001
+  api_style: openai
+  model: supertonic-3

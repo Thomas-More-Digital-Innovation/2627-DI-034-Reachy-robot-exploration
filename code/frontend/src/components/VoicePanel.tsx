@@ -1,4 +1,11 @@
-import { type FormEvent, type PointerEvent, useEffect, useRef, useState } from 'react'
+import {
+  type FormEvent,
+  type PointerEvent,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react'
 import { VolumeSlider } from './VolumeSlider'
 import { VoiceReference } from './VoiceReference'
 import type { TurnMetrics, VoiceState } from '../api/types'
@@ -71,6 +78,8 @@ export function VoicePanel({ subscribe }: VoicePanelProps) {
     available,
     voiceState,
     voiceReady,
+    listening,
+    userSpeaking,
     transcript,
     metricsByTurn,
     error,
@@ -79,7 +88,10 @@ export function VoicePanel({ subscribe }: VoicePanelProps) {
     cancel,
     say,
     reset,
+    setListening,
   } = useVoice(subscribe)
+
+  const handsFreeId = useId()
 
   const [sayText, setSayText] = useState('')
   const [sayPending, setSayPending] = useState(false)
@@ -188,6 +200,18 @@ export function VoicePanel({ subscribe }: VoicePanelProps) {
   }
 
   const showCancel = voiceState === 'thinking' || voiceState === 'speaking'
+  const pttLabel =
+    listening && voiceState === 'idle'
+      ? 'Listening… just talk'
+      : PTT_LABELS[voiceState]
+  const pttBtnClassName = [
+    'voice-ptt-btn',
+    `voice-ptt-btn--${voiceState}`,
+    listening && voiceState === 'idle' ? 'voice-ptt-btn--handsfree' : '',
+    userSpeaking ? 'voice-ptt-btn--user-speaking' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
 
   return (
     <section className="voice-panel" aria-label="Voice controls">
@@ -227,14 +251,29 @@ export function VoicePanel({ subscribe }: VoicePanelProps) {
           <div className="voice-controls-row">
             <button
               type="button"
-              className={`voice-ptt-btn voice-ptt-btn--${voiceState}`}
+              className={pttBtnClassName}
               onPointerDown={handlePointerDown}
               onPointerUp={handlePointerRelease}
               onPointerLeave={handlePointerRelease}
               onPointerCancel={handlePointerRelease}
             >
-              {PTT_LABELS[voiceState]}
+              {pttLabel}
             </button>
+            <div className="voice-handsfree">
+              <button
+                id={handsFreeId}
+                type="button"
+                role="switch"
+                aria-checked={listening}
+                className={`voice-handsfree-switch${listening ? ' voice-handsfree-switch--on' : ''}`}
+                onClick={() => void setListening(!listening)}
+              >
+                <span className="voice-handsfree-thumb" aria-hidden="true" />
+              </button>
+              <label htmlFor={handsFreeId} className="voice-handsfree-label">
+                Hands-free
+              </label>
+            </div>
             {showCancel && (
               <button
                 type="button"

@@ -13,6 +13,7 @@ import logging
 import math
 import re
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -41,6 +42,15 @@ _MIXED = re.compile(r"(?=.*[A-Za-z])(?=.*[0-9])")  # IPv6, ES6, OAuth2
 _DOTTED = re.compile(r"^\.?[A-Za-z]+(\.[A-Za-z0-9]+)+$")  # Node.js, index.html, .NET
 
 
+def _past(verb: str) -> str:
+    """Regular English past tense: merge -> merged, deploy -> deployed, copy -> copied."""
+    if verb.endswith("e"):
+        return verb + "d"
+    if verb.endswith("y") and verb[-2:-1] not in "aeiou":
+        return verb[:-1] + "ied"
+    return verb + "ed"
+
+
 class Glossary:
     """Decides which words of a Dutch sentence are English.
 
@@ -58,12 +68,17 @@ class Glossary:
         dutch_acronyms: Iterable[str] = (),
         dutch_words: Iterable[str] = (),
         use_frequency: bool = True,
+        english_verbs: Iterable[str] = (),
     ) -> None:
         uniq = sorted({t.strip() for t in terms if t and t.strip()}, key=len, reverse=True)
         self.terms = uniq
         self.dutch_acronyms = {a.strip().upper() for a in dutch_acronyms}
         self.dutch_words = {w.strip().lower() for w in dutch_words}
         self.use_frequency = use_frequency
+        # English verb stems that Dutch conjugates ("merget", "gecommit", "deployen")
+        self.verbs = {t.lower() for t in uniq if t.isalpha() and " " not in t and len(t) >= 3}
+        self.verbs |= {v.strip().lower() for v in english_verbs if v and v.strip()}
+        self.verb_forms = self.verbs | {_past(v) for v in self.verbs}
         if uniq:
             alt = "|".join(re.escape(t) for t in uniq)
             # word boundaries that also work for terms like "Node.js" / ".NET" / "C#"
@@ -83,7 +98,57 @@ class Glossary:
             raw.get("dutch_acronyms", []),
             raw.get("dutch_words", []),
             bool(raw.get("use_frequency", True)),
+            raw.get("english_verbs", []),
         )
+
+    def english_verb_form(self, word: str) -> str | None:
+        """English form to SPEAK for a Dutch conjugation of an English verb, else None.
+        merget/gemerged/mergede -> merged, gecommit -> commited, deployen/committen -> deploy/commit.
+        Real Dutch words (springen, wordfreq nl >= 3) are left alone."""
+        w = word.lower()
+        if not w.isalpha() or w in self.verbs or w in self.dutch_words or len(w) < 4:
+            return None
+
+        def stem_of(rest: str) -> str | None:
+            for cand in (rest, rest + "e", rest[:-1] if len(rest) > 3 and rest[-1] == rest[-2] else ""):
+                if cand and cand in self.verbs:
+                    return cand
+            return None
+
+        stem: str | None = None
+        past = True
+        if w.startswith("ge"):  # gecommit, gemerged, gedeployd, gepusht
+            rest = w[2:]
+            stem = stem_of(rest)
+            for suf in ("ed", "d", "t"):
+                if stem is None and rest.endswith(suf):
+                    stem = stem_of(rest[: -len(suf)])
+        if stem is None and w.endswith("en"):  # mergen, deployen, committen: infinitive -> base form
+            stem = stem_of(w[:-2])
+            past = stem is None
+        if stem is None:
+            for suf in ("den", "ten", "de", "te"):  # mergede, pushte, deployden
+                if w.endswith(suf) and (stem := stem_of(w[: -len(suf)])):
+                    break
+        if stem is None and w.endswith("t"):  # merget, deployt, pusht: sounds like the English past
+            stem, past = stem_of(w[:-1]), True
+        if stem is None:
+            return None
+        if self.use_frequency:
+            from wordfreq import zipf_frequency
+
+            if zipf_frequency(w, "nl") >= 3.0:
+                return None
+        form = _past(stem) if past else stem
+        return form.capitalize() if word[:1].isupper() else form
+
+    def speakable(self, text: str) -> str:
+        """Replace Dutch-conjugated English verbs by their English form (for speech only)."""
+
+        def sub(m: re.Match[str]) -> str:
+            return self.english_verb_form(m.group(0)) or m.group(0)
+
+        return _WORD.sub(sub, text)
 
     def is_english_word(self, word: str) -> bool:
         w = word.strip(".'-")
@@ -92,6 +157,8 @@ class Glossary:
         if _ACRONYM.match(w):
             return w not in self.dutch_acronyms
         if _CAMEL.search(w) or _MIXED.match(w) or _DOTTED.match(word):
+            return True
+        if w.lower() in self.verb_forms:
             return True
         if self.use_frequency and len(w) >= 4 and w.isalpha():
             from wordfreq import zipf_frequency
@@ -160,6 +227,7 @@ def split_languages(text: str, glossary: Glossary, phrases: list[str] | None = N
     only punctuation between becomes one English segment). Punctuation and spaces stay with the
     preceding segment so the cut points fall on natural boundaries.
     """
+    text = glossary.speakable(text)
     segs: list[Segment] = []
     pos = 0
     spans = phrase_spans(text, phrases, glossary) if phrases is not None else glossary.spans(text)
@@ -250,16 +318,32 @@ class BilingualTTS:
         self.sample_rate: int = nl.sample_rate
 
     def synthesize(self, text: str) -> np.ndarray:
+        text = self.glossary.speakable(text)  # "merget" -> "merged", before the tagger sees it
         phrases = self.tagger.tag(text) if self.tagger is not None else None  # None -> rule-based
         segs = split_languages(text, self.glossary, phrases)
         if all(s.lang == "nl" for s in segs):
             return self.nl.synthesize(text)
         sr = self.sample_rate
-        rendered: list[tuple[Lang, np.ndarray]] = []
-        for s in segs:
-            eng = self.en if s.lang == "en" else self.nl
-            pcm = _resample(np.asarray(eng.synthesize(s.text), dtype=np.float32), eng.sample_rate, sr)
-            rendered.append((s.lang, _trim(pcm, sr)))
+
+        batch = getattr(self.nl, "synthesize_segments", None)
+        key = getattr(self.nl, "batch_key", None)
+        if callable(batch) and key is not None and key == getattr(self.en, "batch_key", None):
+            # one voice, one server (Supertonic): all pieces in one request, one model pass per language
+            pcms = batch([(s.text, s.lang) for s in segs])
+            rendered = [
+                (s.lang, _trim(_resample(np.asarray(pcm, dtype=np.float32), self.nl.sample_rate, sr), sr))
+                for s, pcm in zip(segs, pcms, strict=True)
+            ]
+        else:
+
+            def render(s: Segment) -> tuple[Lang, np.ndarray]:
+                eng = self.en if s.lang == "en" else self.nl
+                pcm = _resample(np.asarray(eng.synthesize(s.text), dtype=np.float32), eng.sample_rate, sr)
+                return s.lang, _trim(pcm, sr)
+
+            # segments are independent requests: synthesize them in parallel (order is kept by map)
+            with ThreadPoolExecutor(max_workers=min(4, len(segs))) as pool:
+                rendered = list(pool.map(render, segs))
         # match English loudness to the Dutch voice so terms don't jump out
         nl_rms = [_rms(p) for lang, p in rendered if lang == "nl" and p.size]
         target = float(np.median(nl_rms)) if nl_rms else 0.0

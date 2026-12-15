@@ -97,6 +97,18 @@ export function parseStateWsMessage(value: unknown): StateWsMessage | null {
     case 'voice_ready':
       return { type: 'voice_ready' }
 
+    case 'voice_listen':
+      if (typeof msg.enabled === 'boolean') {
+        return { type: 'voice_listen', enabled: msg.enabled }
+      }
+      return null
+
+    case 'vad':
+      if (typeof msg.speech === 'boolean') {
+        return { type: 'vad', speech: msg.speech }
+      }
+      return null
+
     default:
       return null
   }

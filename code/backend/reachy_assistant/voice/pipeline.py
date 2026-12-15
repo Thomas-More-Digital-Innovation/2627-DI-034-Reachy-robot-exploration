@@ -7,7 +7,7 @@ import contextlib
 import logging
 import time
 import uuid
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import numpy as np
 
@@ -16,6 +16,9 @@ from reachy_assistant.config import VoiceConfig
 from reachy_assistant.robot.types import AUDIO_IN_RATE, RobotController
 from reachy_assistant.voice.base import ChatMessage, LLMEngine, STTEngine, TTSEngine
 from reachy_assistant.voice.sentences import SentenceChunker, clean_for_speech
+
+if TYPE_CHECKING:
+    from reachy_assistant.voice.listener import TurnDetector
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +32,23 @@ PLAYBACK_POLL_SECONDS = 0.05
 MAX_PLAYBACK_WAIT_SECONDS = 60.0
 PARTIAL_MIN_INTERVAL_SECONDS = 0.1
 MAX_DRAIN_CHUNKS = 200
+LISTEN_POLL_SECONDS = 0.02
+
+
+class OfflineDenoiser(Protocol):
+    """A streaming denoiser (see voice.listener.Denoiser), used here on a whole recording."""
+
+    def process(self, chunk: np.ndarray) -> np.ndarray: ...
+    def reset(self) -> None: ...
+
+
+def denoise_recording(denoiser: OfflineDenoiser, pcm: np.ndarray) -> np.ndarray:
+    """Denoise a finished recording with a streaming denoiser, compensating its fixed delay."""
+    delay = int(getattr(denoiser, "delay_samples", 0))
+    denoiser.reset()
+    padded = np.concatenate([pcm.astype(np.float32, copy=False), np.zeros(delay, dtype=np.float32)])
+    out = denoiser.process(padded)
+    return np.asarray(out[delay : delay + len(pcm)], dtype=np.float32)
 
 
 class VoicePipeline:
@@ -42,7 +62,13 @@ class VoicePipeline:
         tts: TTSEngine,
         voice_cfg: VoiceConfig,
         hub: EventHub,
+        detector: TurnDetector | None = None,
+        ptt_denoiser: OfflineDenoiser | None = None,
+        reply_tts: dict[str, TTSEngine] | None = None,
     ) -> None:
+        """detector: hands-free turn detection (denoiser -> VAD -> Smart Turn); None = push-to-talk only.
+        ptt_denoiser: denoises push-to-talk recordings before STT; None = raw audio.
+        reply_tts: voice per reply language (STT language code), e.g. {"en": Kokoro}; others use `tts`."""
         self._controller = controller
         self._stt = stt
         self._llm = llm
@@ -56,6 +82,21 @@ class VoicePipeline:
         self._record_samples = 0
         self._record_task: asyncio.Task[None] | None = None
         self._turn_task: asyncio.Task[None] | None = None
+
+        self._detector = detector
+        self._ptt_denoiser = ptt_denoiser
+        self._reply_tts = dict(reply_tts or {})
+        self._listen_task: asyncio.Task[None] | None = None
+        self._listen_paused = False  # True while the mic is ignored (robot busy, PTT); reset on resume
+
+    @property
+    def listening(self) -> bool:
+        """Hands-free mode is on."""
+        return self._listen_task is not None and not self._listen_task.done()
+
+    @property
+    def hands_free_available(self) -> bool:
+        return self._detector is not None
 
     @property
     def state(self) -> VoiceState:
@@ -156,7 +197,7 @@ class VoicePipeline:
         turn_id = uuid.uuid4().hex[:8]
         t0 = time.monotonic()
         self._set_state("thinking")
-        self._turn_task = asyncio.create_task(self._run_turn(turn_id, pcm, t0))
+        self._turn_task = asyncio.create_task(self._run_turn(turn_id, pcm, t0, denoise=True))
         return turn_id
 
     async def cancel(self) -> None:
@@ -178,14 +219,15 @@ class VoicePipeline:
         except asyncio.CancelledError:
             pass
 
-    async def _speak_sentence(self, sentence: str) -> bool:
+    async def _speak_sentence(self, sentence: str, lang: str | None = None) -> bool:
         cleaned = clean_for_speech(sentence)
         if not cleaned:
             return False
-        pcm = await asyncio.to_thread(self._tts.synthesize, cleaned)
+        tts = self._reply_tts.get(lang, self._tts) if lang else self._tts
+        pcm = await asyncio.to_thread(tts.synthesize, cleaned)
         if pcm.size == 0:
             return False
-        self._controller.audio_play(pcm, self._tts.sample_rate)
+        self._controller.audio_play(pcm, tts.sample_rate)
         return True
 
     async def _wait_playback_done(self) -> None:
@@ -193,9 +235,12 @@ class VoicePipeline:
         while self._controller.audio_playing() and time.monotonic() < deadline:
             await asyncio.sleep(PLAYBACK_POLL_SECONDS)
 
-    def _build_messages(self, user_text: str) -> list[ChatMessage]:
+    def _build_messages(self, user_text: str, lang: str | None = None) -> list[ChatMessage]:
         messages: list[ChatMessage] = []
         system_prompt = self._voice_cfg.persona.system_prompt.strip()
+        lang_prompt = self._voice_cfg.persona.reply_language_prompts.get(lang or "", "").strip()
+        if lang_prompt:
+            system_prompt = f"{system_prompt}\n\n{lang_prompt}".strip()
         if system_prompt:
             messages.append(ChatMessage(role="system", content=system_prompt))
         max_history_msgs = max(0, self._voice_cfg.llm.history_turns) * 2
@@ -204,8 +249,11 @@ class VoicePipeline:
         messages.append(ChatMessage(role="user", content=user_text))
         return messages
 
-    async def _run_turn(self, turn_id: str, pcm: np.ndarray, t0: float) -> None:
+    async def _run_turn(self, turn_id: str, pcm: np.ndarray, t0: float, denoise: bool = False) -> None:
         try:
+            if denoise and self._ptt_denoiser is not None:
+                denoiser = self._ptt_denoiser
+                pcm = await asyncio.to_thread(denoise_recording, denoiser, pcm)
             # (a) Speech-to-text in a worker thread.
             transcript = await asyncio.to_thread(self._stt.transcribe, pcm, AUDIO_IN_RATE)
             stt_ms = (time.monotonic() - t0) * 1000.0
@@ -224,7 +272,8 @@ class VoicePipeline:
                 return
 
             # (b) Build LLM message list.
-            messages = self._build_messages(user_text)
+            reply_lang = transcript.language
+            messages = self._build_messages(user_text, reply_lang)
 
             # (c) Stream LLM deltas -> partial transcripts + sentence TTS enqueueing.
             self._set_state("thinking")
@@ -255,7 +304,7 @@ class VoicePipeline:
                             }
                         )
                     for sentence in chunker.feed(delta):
-                        if await self._speak_sentence(sentence) and first_audio_ms is None:
+                        if await self._speak_sentence(sentence, reply_lang) and first_audio_ms is None:
                             first_audio_ms = (time.monotonic() - t0) * 1000.0
                             self._set_state("speaking")
             finally:
@@ -266,7 +315,7 @@ class VoicePipeline:
 
             # (d) Flush remaining text, publish final transcript, and update history.
             remainder = chunker.flush()
-            if remainder and await self._speak_sentence(remainder) and first_audio_ms is None:
+            if remainder and await self._speak_sentence(remainder, reply_lang) and first_audio_ms is None:
                 first_audio_ms = (time.monotonic() - t0) * 1000.0
                 self._set_state("speaking")
 
@@ -309,6 +358,111 @@ class VoicePipeline:
         finally:
             if self._turn_task is asyncio.current_task():
                 self._turn_task = None
+
+    # ---- hands-free listening: mic -> denoiser -> Silero VAD -> Smart Turn -> turn ----
+
+    async def set_listening(self, enabled: bool) -> bool:
+        """Switch hands-free mode on/off. Returns the new mode (False if no detector is configured)."""
+        if enabled and self._detector is None:
+            self._hub.publish({"type": "voice_error", "message": "hands-free is niet beschikbaar"})
+            enabled = False
+        if enabled and not self.listening:
+            self._controller.audio_start()
+            self._listen_paused = True  # start with a reset + mic drain
+            self._listen_task = asyncio.create_task(self._listen_loop())
+        elif not enabled and self._listen_task is not None:
+            task = self._listen_task
+            self._listen_task = None
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            if self._state == "listening" and self._record_task is None:
+                self._set_state("idle")
+        self._hub.publish({"type": "voice_listen", "enabled": self.listening})
+        return self.listening
+
+    async def close(self) -> None:
+        await self.set_listening(False)
+        await self.cancel()
+
+    def _turn_busy(self) -> bool:
+        return self._turn_task is not None and not self._turn_task.done()
+
+    def _drain_mic(self) -> None:
+        for _ in range(MAX_DRAIN_CHUNKS):
+            if self._controller.audio_read() is None:
+                break
+
+    def _read_mic(self) -> np.ndarray | None:
+        chunks: list[np.ndarray] = []
+        for _ in range(MAX_DRAIN_CHUNKS):
+            chunk = self._controller.audio_read()
+            if chunk is None:
+                break
+            arr = np.asarray(chunk, dtype=np.float32).reshape(-1)
+            if arr.size:
+                chunks.append(arr)
+        if not chunks:
+            return None
+        return np.concatenate(chunks) if len(chunks) > 1 else chunks[0]
+
+    async def _listen_loop(self) -> None:
+        from reachy_assistant.voice.listener import SpeechStarted, TurnEnded
+
+        detector = self._detector
+        assert detector is not None
+        barge_in = self._voice_cfg.listen.barge_in
+        use_denoised = self._voice_cfg.listen.denoise.stt_on_denoised
+        try:
+            while True:
+                await asyncio.sleep(LISTEN_POLL_SECONDS)
+                # push-to-talk owns the mic; without barge-in the robot does not listen while it works
+                busy = self._record_task is not None or (self._turn_busy() and not barge_in)
+                if busy:
+                    self._listen_paused = True
+                    if self._record_task is None:
+                        self._drain_mic()  # keep the mic queue from growing while the robot talks
+                    continue
+                if self._listen_paused:
+                    # stale audio (incl. the robot's own voice) must not start a turn
+                    self._listen_paused = False
+                    self._drain_mic()
+                    await asyncio.to_thread(detector.reset)
+                    continue
+                audio = self._read_mic()
+                if audio is None:
+                    continue
+                events = await asyncio.to_thread(detector.feed, audio)
+                for ev in events:
+                    if isinstance(ev, SpeechStarted):
+                        self._hub.publish({"type": "vad", "speech": True})
+                        if self._turn_busy():  # barge-in
+                            self._controller.audio_stop_playback()
+                            await self._cancel_turn_task()
+                        self._set_state("listening")
+                    elif isinstance(ev, TurnEnded):
+                        self._hub.publish({"type": "vad", "speech": False})
+                        pcm = ev.pcm if use_denoised else ev.raw
+                        if len(pcm) / float(AUDIO_IN_RATE) < MIN_RECORD_SECONDS:
+                            self._set_state("idle")
+                            continue
+                        logger.info(
+                            "hands-free turn: %.1f s, end=%s p=%s",
+                            len(pcm) / AUDIO_IN_RATE,
+                            ev.reason,
+                            None if ev.probability is None else round(ev.probability, 2),
+                        )
+                        turn_id = uuid.uuid4().hex[:8]
+                        self._set_state("thinking")
+                        self._turn_task = asyncio.create_task(self._run_turn(turn_id, pcm, time.monotonic()))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("hands-free listening failed")
+            self._hub.publish({"type": "voice_error", "message": f"hands-free gestopt: {exc}"})
+            self._hub.publish({"type": "voice_listen", "enabled": False})
+            if self._listen_task is asyncio.current_task():
+                self._listen_task = None
 
     async def _run_say(self, text: str) -> None:
         try:

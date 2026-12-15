@@ -1,0 +1,14 @@
+[project]
+name = "supertonic-service"
+version = "0.1.0"
+description = "Supertonic 3 TTS (Dutch voice) on the GPU, OpenAI-compatible /v1/audio/speech"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "supertonic[serve]==1.3.1",
+    "onnxruntime-gpu[cuda,cudnn]>=1.23",
+]
+
+[tool.uv]
+package = false
+# supertonic depends on the CPU onnxruntime, which would shadow onnxruntime-gpu: drop it
+override-dependencies = ["onnxruntime; sys_platform == 'never'"]

@@ -9,6 +9,7 @@ import {
   nudgeRobot,
   resetVoice,
   sayVoice,
+  setVoiceListen,
   sleepRobot,
   startVoicePtt,
   stopRobot,
@@ -172,6 +173,16 @@ describe('api client', () => {
       .mockResolvedValueOnce(
         new Response(JSON.stringify({}), { status: 200 }),
       )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ state: 'idle', listening: true }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ state: 'idle', listening: false }), {
+          status: 200,
+        }),
+      )
     vi.stubGlobal('fetch', fetchMock)
 
     expect(await getVoiceState()).toEqual({
@@ -188,6 +199,14 @@ describe('api client', () => {
       state: 'speaking',
     })
     expect(await resetVoice()).toEqual({})
+    expect(await setVoiceListen(true)).toEqual({
+      state: 'idle',
+      listening: true,
+    })
+    expect(await setVoiceListen(false)).toEqual({
+      state: 'idle',
+      listening: false,
+    })
 
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
@@ -221,6 +240,22 @@ describe('api client', () => {
       6,
       '/api/voice/reset',
       expect.objectContaining({ method: 'POST' }),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      7,
+      '/api/voice/listen',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: true }),
+      }),
+    )
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      8,
+      '/api/voice/listen',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ enabled: false }),
+      }),
     )
   })
 

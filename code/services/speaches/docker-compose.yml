@@ -1,0 +1,31 @@
+# Speaches: OpenAI-compatible STT (faster-whisper large-v3) + TTS (Piper nl_BE, Kokoro en) on the laptop GPU.
+# Start:  docker compose -f code/services/speaches/docker-compose.yml up -d
+# Models are downloaded on first use (the backend calls POST /v1/models/{id} at startup) into the hf-cache volume.
+services:
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest-cuda
+    container_name: speaches
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      # keep models loaded (no idle unload), so the first turn after a pause is not slow.
+      # In this image one setting covers Whisper, Piper and Kokoro.
+      - WHISPER__TTL=-1
+      - WHISPER__INFERENCE_DEVICE=cuda
+      # everything stays local: no Gradio UI, no telemetry
+      - ENABLE_UI=false
+      - GRADIO_ANALYTICS_ENABLED=False
+      - HF_HUB_DISABLE_TELEMETRY=1
+      - DO_NOT_TRACK=1
+    volumes:
+      - hf-cache:/home/ubuntu/.cache/huggingface/hub
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+volumes:
+  hf-cache:

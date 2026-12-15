@@ -41,6 +41,10 @@ class SayRequest(BaseModel):
     text: str
 
 
+class ListenRequest(BaseModel):
+    enabled: bool
+
+
 class VolumeRequest(BaseModel):
     volume: int = Field(ge=0, le=100)
 
@@ -187,7 +191,17 @@ def build_router(
 
         @router.get("/api/voice/state")
         def voice_state() -> dict[str, Any]:
-            return {"state": pipeline.state, "history": pipeline.history()}
+            return {
+                "state": pipeline.state,
+                "history": pipeline.history(),
+                "listening": pipeline.listening,
+                "hands_free_available": pipeline.hands_free_available,
+            }
+
+        @router.post("/api/voice/listen")
+        async def voice_listen(req: ListenRequest) -> dict[str, Any]:
+            listening = await pipeline.set_listening(req.enabled)
+            return {"state": pipeline.state, "listening": listening}
 
         @router.post("/api/voice/reset")
         def voice_reset() -> dict[str, Any]:
