@@ -2020,6 +2020,7 @@ dependencies = [
     { name = "requests" },
     { name = "scipy" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "websockets" },
     { name = "wordfreq" },
 ]
 
@@ -2061,6 +2062,7 @@ requires-dist = [
     { name = "six", marker = "extra == 'xtts'", specifier = ">=1.16.0" },
     { name = "transformers", marker = "extra == 'xtts'", specifier = ">=5.0,<5.20" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.56.0" },
+    { name = "websockets", specifier = ">=15.0.1" },
     { name = "wordfreq", specifier = ">=3.1.1" },
 ]
 provides-extras = ["xtts"]

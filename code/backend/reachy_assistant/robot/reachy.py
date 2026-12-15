@@ -13,6 +13,7 @@ Safety rules (learned in Phase 0, see documents/files/phase0-results.md):
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
@@ -25,6 +26,7 @@ import cv2
 import numpy as np
 import requests
 from scipy.signal import resample_poly
+from websockets.sync.client import connect
 
 # The SDK's WebRTC media backend needs the GStreamer Rust webrtc plugin, built by
 # code/scripts/build-gst-webrtc.sh into code/.gst-plugins. Must be set before GStreamer loads.
@@ -169,28 +171,51 @@ class ReachyRobotController:
         """A no-media SDK client releases the daemon's camera/mic (and its WebRTC server on
         :8443). If such a client died without re-acquiring, video stays off until we acquire."""
         st = self._get("/api/media/status")
-        if st.get("no_media") or not st.get("released"):
-            return
-        self._set_msg("re-acquiring robot camera/mic")
-        self._post("/api/media/acquire", timeout=20)
-        deadline = time.time() + 15
-        while time.time() < deadline and not self._get("/api/media/status").get("available"):
+        if st.get("no_media"):
+            raise RuntimeError("robot daemon has media disabled")
+        if st.get("released"):
+            self._set_msg("re-acquiring robot camera/mic")
+            self._post("/api/media/acquire", timeout=20)
+        # The daemon can be running (or acquire can return) before the camera is ready.
+        deadline = time.monotonic() + 15
+        while not self._get("/api/media/status").get("available"):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("robot camera/mic did not become available")
             time.sleep(0.5)
+
+    def _wait_for_media_producer(self, timeout: float = 15.0) -> None:
+        """Wait for the video producer, which registers AFTER media reports available.
+
+        The SDK looks it up only once. Connecting too soon raises 'Producer reachymini
+        not found', and the no_media fallback then releases the camera again.
+        """
+        deadline = time.monotonic() + timeout
+        last_error = "no reachymini producer registered"
+        while time.monotonic() < deadline:
+            try:
+                with connect(f"ws://{self.cfg.host}:8443", open_timeout=2, close_timeout=1) as ws:
+                    ws.recv(timeout=2)  # welcome
+                    ws.send(json.dumps({"type": "list"}))
+                    reply = json.loads(ws.recv(timeout=2))
+                if any((p.get("meta") or {}).get("name") == "reachymini" for p in reply.get("producers", [])):
+                    return
+            except Exception as exc:  # noqa: BLE001 - signalling starts asynchronously too
+                last_error = str(exc)
+            time.sleep(0.5)
+        raise TimeoutError(f"robot video stream did not become ready: {last_error}")
 
     def _connect(self) -> None:
         kw = dict(host=self.cfg.host, connection_mode="network", timeout=20, automatic_body_yaw=False)
         try:
             self._ensure_media_acquired()
-        except Exception:  # noqa: BLE001 - video is optional; control must still work
-            log.warning("could not re-acquire robot media", exc_info=True)
-        try:
+            self._wait_for_media_producer()
             self._mini = ReachyMini(media_backend="webrtc", **kw)
             self._media_ok = True
         except Exception as e:  # noqa: BLE001 - fall back to control without video
             log.warning("WebRTC media unavailable (%s); continuing without video", e)
             self._mini = ReachyMini(media_backend="no_media", **kw)
             self._media_ok = False
-            self._set_msg("connected without video (GStreamer webrtc plugin missing?)")
+            self._set_msg(f"connected without video: {e}")
         # Do not delay vision to synchronize it with the audio playback clock.
         camera = self._mini.media.camera if self._media_ok else None
         sink = getattr(camera, "_appsink_video", None)
